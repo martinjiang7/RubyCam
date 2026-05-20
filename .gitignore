@@ -1,0 +1,17 @@
+*.iml
+.gradle
+/local.properties
+/.idea
+.DS_Store
+/build
+**/build
+captures
+.externalNativeBuild
+.cxx
+*.apk
+*.aab
+keystore.properties
+keystore/
+
+# Fetched at build time (~44 MB); rebuild with network once if missing.
+app/src/main/assets/vosk-model-small-cn-0.22/

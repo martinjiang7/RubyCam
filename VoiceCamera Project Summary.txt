@@ -1,0 +1,164 @@
+VoiceCamera — Project Summary
+Last updated: 2026-05-20 (version 5.0.0, versionCode 27)
+
+================================================================================
+What you wanted
+================================================================================
+A simple Android camera app that you can fully control with Mandarin voice commands,
+with no internet connection required, that saves photos and videos to the same
+gallery folder as the built-in camera (DCIM/VoiceCamera).
+
+================================================================================
+What the app does today (v5.0)
+================================================================================
+
+1. Hands-free voice control (offline, Mandarin)
+   - Say 「拍照」 → take a photo
+   - Say 「开始录像」 (or 开始录象 / 开始录相) → start video with sound
+   - Say 「停止录像」 (or 停止录象 / 停止录相) → stop video
+   - All recognition runs on-device with Vosk and a bundled small Mandarin model
+     (vosk-model-small-cn-0.22, ~42 MB) — no internet, no cloud, no API keys
+   - Commands must match the whole phrase exactly (short forms like 「录像」 alone
+     are ignored to avoid accidental triggers)
+   - 1 second debounce between commands; only final recognition results are used
+     (partials are ignored to prevent double-starts)
+
+2. Tap the preview to start or stop video
+   - When idle: tap the camera preview → same flow as 「开始录像」 (voice clip,
+     then recording starts)
+   - While recording: tap the preview → stop (same as 「停止录像」)
+   - Preview stays clickable after recording ends
+
+3. Photo capture
+   - Shutter click plays the moment 「拍照」 is recognized
+   - JPEG via Camera2 still capture (Camera2PreviewController) saved to
+     DCIM/VoiceCamera and scanned into the Gallery
+
+4. Pure Camera2 preview and video (no CameraX at runtime)
+   - **Idle preview:** Camera2PreviewController streams to a full-viewport TextureView
+     between the app top bar and the Android navigation bar. Transform uses
+     Camera2TextureViewTransform (FIT_CENTER, display rotation only).
+   - **Preview aspect toggle (16:9 ↔ 4:3):** Top-bar button switches HAL preview
+     stream aspect only; the TextureView always fills the container. Idle buffers
+     are typically 1920×1080 (16:9) or 1280×960 (4:3) on back camera.
+   - **Recording:** Camera2VideoRecorder + MediaRecorder (video-only in MP4).
+     External mic audio is muxed via VideoPcmAacMuxer. Manual and person-auto
+     both use the same Camera2 record path (record + embedded TextureView preview;
+     no parallel YUV analysis stream).
+   - **Aspect-matched recording:** Encoded resolution follows the preview aspect
+     toggle — 16:9 picks max UHD 16:9 (e.g. 3840×2160 back); 4:3 picks max 4:3
+     (e.g. 4032×3024 back). Front camera caps at ≤1080p within the selected aspect.
+     Recorded framing matches idle preview (same sensor crop; FIT_CENTER is display-only).
+   - **Embedded record preview:** Optional low-res TextureView surface (≤720p,
+     aspect-matched to encode size) so live preview continues during record.
+     Configure-fail retries drop embedded preview only, then record-only if needed.
+   - On start (voice, tap, or auto person): app speaks “开始录像” first, then mic +
+     camera so the announcement is not recorded
+   - On stop: file saved, mic released, then “video saved” clip plays
+   - Torch during video: only dimmed/held on API 33+ where variable brightness
+     is supported; photo shutter uses a short torch pulse on supported devices
+
+5. Person detection — auto record (offline, optional)
+   - ML Kit Pose Detection (bundled model, no network): PersonDetector.kt +
+     PreviewFramePersonAnalyzer.kt sample the live TextureView (~640 px long edge,
+     ~5 fps) and feed PersonWatchdog.kt
+   - Same preview-frame path for **idle** and **during recording** (embedded
+     preview pixels) — no extra HAL YUV output, avoiding dual-stream configure
+     failures and camera lifecycle races
+   - Settings toggle: “Auto record when a person is in view” (default ON);
+     stored in SharedPreferences (PREF_AUTO_PERSON_RECORD)
+   - Rules: person visible continuously for 2 s → auto-start video (same
+     voice_start_video clip + capture flow as manual start); while recording,
+     no person for 5 s → auto-stop (person-auto sessions only)
+   - PERSON_AUTO recordings also get a 60 s max-duration safety cap
+     (PERSON_AUTO_CAMERA2_MAX_DURATION_MS) if preview sampling stalls
+   - Status shows person count via StatusRotator when idle and auto-person enabled
+
+6. Status line under the preview (two-line listening + rotator)
+   - Idle listening hint is two lines (StatusText.kt)
+   - When auto person detection is enabled and idle: StatusRotator alternates
+     every 3.5 s between listening text and person-detection text
+   - Rotator stops while recording, during voice-start clip, or when auto
+     person is disabled
+
+7. Keep screen on while charging
+   - KeepAwakeWhenCharging.kt: FLAG_KEEP_SCREEN_ON while MainActivity is in the
+     foreground AND external power is connected
+
+8. Custom top bar
+   - Left: Settings (remote URL, PIN, auto person toggle, audio feedback)
+   - Center: app title
+   - Right: preview aspect (16:9 / 4:3) + camera switch + remote transfer
+   - Bar is green when idle, red while recording
+   - Aspect toggle and camera switch blocked while recording or video-start pending
+
+9. Remote file transfer over LAN
+   - Embedded HTTP server on port 8080 serves DCIM/VoiceCamera
+   - VoiceCameraMedia.kt — MediaStore + filesystem listing
+   - VCEN v1 streaming encryption for browser downloads
+   - Auto-stops after idle timeout; PIN lockout after failed attempts
+
+================================================================================
+Version history (high level)
+================================================================================
+v3 (2026-05-15): Quiet logging cleanup; APK VoiceCamera-v3-release.
+
+v4.x: Camera2 record module, dual-stream UHD + YUV for person-auto, embedded
+PreviewView/TextureView preview, buffer-axis FIT_CENTER, MediaStore mux path.
+
+v4.7.7 (2026-05-17): versionCode 26 — embedded TextureView preview transform
+(buffer-axis FIT_CENTER, rotation 0); orientationHint for saved playback.
+
+v5.0.0 (2026-05-20): versionCode 27 — **major Camera2 migration complete:**
+  - Idle preview fully on Camera2 (CameraX removed from runtime path)
+  - Preview aspect 16:9 ↔ 4:3 only (Full mode removed)
+  - Aspect-matched recording (16:9 UHD / 4:3 max 4:3)
+  - Person detection via PreviewFramePersonAnalyzer (TextureView getBitmap)
+    for idle and in-recording; no parallel YUV analysis stream on record session
+
+Frozen backups: /home/ai/VoiceCamera-backups/
+  VoiceCamera-5.0.0-20260520/  (this release)
+  VoiceCamera-4.7.7-20260517/
+  VoiceCamera-v1 … v3 (20260515)
+
+================================================================================
+Microphone — how it is configured
+================================================================================
+Idle (voice commands):
+  - Vosk SpeechService → AudioRecord, source VOICE_RECOGNITION, 16 kHz mono PCM
+
+While recording video:
+  - Vosk service stopped; app-owned AudioRecord, source CAMCORDER, 16 kHz mono
+  - Live AAC sidecar muxed into final MP4; 「停止录像」 still works during record
+
+Speaker feedback (optional, settings):
+  - Shutter / “开始录像” / “video saved” clips on STREAM_MUSIC at 50% max volume
+
+================================================================================
+Key technical files
+================================================================================
+MainActivity.kt                 — UI, Camera2 idle/record dispatch, aspect toggle,
+                                  PreviewFramePersonAnalyzer lifecycle, Vosk, remote
+Camera2PreviewController.kt     — Idle Camera2 preview + JPEG still capture
+Camera2VideoRecorder.kt         — MediaRecorder record + embedded preview surface
+Camera2TextureViewTransform.kt — TextureView FIT_CENTER + display rotation
+PreviewFramePersonAnalyzer.kt   — TextureView sampling → ML Kit pose (idle + record)
+RecordSessionController.kt      — Camera2 record path (single path for all modes)
+PersonDetector.kt               — ML Kit pose → person count
+PersonWatchdog.kt               — 2 s / 5 s auto start/stop timers
+VoskVoiceHelper.kt              — Offline Mandarin commands + shared mic during video
+VideoPcmAacMuxer.kt             — Video + AAC mux to MediaStore or cache
+RemoteTransferManager.kt        — LAN HTTP server, PIN, ZIP download
+activity_main.xml               — TextureView preview, top bar, status
+app/build.gradle.kts            — version 5.0.0; prepareVoskModel; release signing
+
+Permissions: CAMERA, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, INTERNET,
+ACCESS_WIFI_STATE, WRITE_EXTERNAL_STORAGE (maxSdk 28)
+
+Primary test device: Samsung S9 (SM-G960U1) Android 10
+
+Debug APK:   app/build/outputs/apk/debug/app-debug.apk
+Release APK: app/build/outputs/apk/release/app-release.apk
+             (also copied as VoiceCamera-5.0.0-release.apk in backup folder)
+
+Signing: keystore.properties + keystore/voicecamera-release.jks

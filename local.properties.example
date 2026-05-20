@@ -1,0 +1,3 @@
+## Copy to local.properties (Android Studio usually creates sdk.dir for you).
+
+# sdk.dir=/home/YOUR_USER/Android/Sdk

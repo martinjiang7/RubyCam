@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VoiceCamera</string>
+    <string name="vosk_intro">Voice control uses Vosk (offline, open source). The Mandarin (Chinese) model is bundled with the app — no internet on the phone.</string>
+    <string name="vosk_preparing">Preparing offline speech…</string>
+    <string name="vosk_copying_model">Copying speech model to device storage (first launch only)…</string>
+    <string name="vosk_listening">Listening. Say 「拍照」 「开始录像」 「停止录像」</string>
+    <string name="vosk_listening_or_tap">or tap the preview to start video.</string>
+    <string name="preview_tap_desc">Tap to start or stop video recording</string>
+    <string name="vosk_model_error">Speech model error: %1$s</string>
+    <string name="status_need_permissions">Camera and microphone permission required.</string>
+    <string name="status_saved_photo">Photo saved.</string>
+    <string name="status_photo_busy_recording">Photo is unavailable while recording video.</string>
+    <string name="status_video_started">Recording with audio. Say 「停止录像」 or tap the preview to stop.</string>
+    <string name="status_video_preparing">Preparing recording\u2026</string>
+    <string name="status_video_saved">Video saved.</string>
+    <string name="status_video_saving">Saving video\u2026</string>
+    <string name="status_error">Error: %1$s</string>
+    <string name="topbar_switch_camera_hint">Tap to switch camera</string>
+    <string name="topbar_switch_camera_desc">Switch front/back camera</string>
+    <string name="status_camera_front">Front camera.</string>
+    <string name="status_camera_back">Back camera.</string>
+    <string name="status_camera_using">Camera: %1$s</string>
+    <string name="status_camera_switch_busy">Stop the recording before switching cameras.</string>
+    <string name="status_camera_switch_failed">Could not switch camera: %1$s</string>
+
+    <string name="btn_settings_desc">Open settings</string>
+    <string name="btn_camera_switch_desc">Switch camera</string>
+    <string name="btn_preview_aspect_desc">Switch preview aspect: 16:9 or 4:3</string>
+    <string name="preview_aspect_16_9">16:9</string>
+    <string name="preview_aspect_4_3">4:3</string>
+    <string name="btn_remote_desc">Toggle remote transfer</string>
+
+    <string name="status_remote_on">Remote transfer ON \u2014 %1$s</string>
+    <string name="status_remote_off">Remote transfer OFF</string>
+    <string name="status_remote_idle">Remote transfer stopped (idle 5\u00A0min).</string>
+    <string name="status_remote_lockout">Remote transfer stopped: too many wrong PIN attempts.</string>
+    <string name="status_remote_failed">Remote transfer failed: %1$s</string>
+    <string name="status_remote_starting">Starting remote transfer\u2026</string>
+    <string name="status_remote_enabling_wifi">Turning on Wi\u2011Fi\u2026</string>
+    <string name="status_remote_no_wifi">No Wi\u2011Fi connection. Join a network, then try again.</string>
+    <string name="status_remote_wifi_panel">Turn on Wi\u2011Fi in Settings (opened automatically), join a network, then tap remote again.</string>
+    <string name="status_remote_consumed">Sent %1$d file(s) and removed them from this phone.</string>
+
+    <string name="settings_title">Settings</string>
+    <string name="settings_close">Close</string>
+    <string name="settings_remote_status">Remote transfer: %1$s</string>
+    <string name="settings_state_on">ON</string>
+    <string name="settings_state_off">OFF</string>
+    <string name="settings_server_url">Bookmark on PC (enter PIN on page): %1$s</string>
+    <string name="settings_pin">PIN: %1$s</string>
+    <string name="settings_failed_attempts">Failed PIN attempts this session: %1$d</string>
+    <string name="settings_idle_note">The server will auto-stop after 5 minutes with no traffic or after 10 wrong PIN attempts.</string>
+    <string name="settings_remote_inactive">Remote transfer is OFF. Tap the Wi\u2011Fi icon on the top right to start the file server.</string>
+    <string name="settings_wifi_hint">Both devices must be on the same Wi\u2011Fi network.</string>
+
+    <string name="settings_auto_person">Auto record when a person is in view (offline detection)</string>
+    <string name="settings_auto_person_hint">Start after 2\u00A0s with a person; stop 5\u00A0s after everyone leaves.</string>
+    <string name="settings_audio_feedback">Audio feedback (shutter and voice prompts)</string>
+    <string name="settings_audio_feedback_hint">When off, recording still starts and stops normally without spoken cues.</string>
+    <string name="status_person_watching">Person detection: %1$d in view (hold 2\u00A0s to auto-record).</string>
+    <string name="status_person_watching_none">Person detection: watching (no one in view).</string>
+    <string name="status_person_auto_start">Person detected \u2014 starting recording\u2026</string>
+    <string name="status_person_auto_stop">No person \u2014 stopping recording\u2026</string>
+    <string name="status_person_auto_max_duration">Auto-recording reached time limit \u2014 stopping\u2026</string>
+    <string name="status_video_started_auto">Auto-recording (person in view). Say \u300c\u505c\u6b62\u5f55\u50cf\u300d or tap preview to stop.</string>
+</resources>
