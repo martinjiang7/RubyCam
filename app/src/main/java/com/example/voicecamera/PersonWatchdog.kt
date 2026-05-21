@@ -21,6 +21,8 @@ class PersonWatchdog(
 ) {
     private var personPresentSince: Long? = null
     private var noPersonSince: Long? = null
+    /** Latched after [onAutoStartRecording] until [resetTimers]. */
+    private var autoStartTriggered = false
 
     @Synchronized
     fun onPersonCount(count: Int) {
@@ -40,7 +42,8 @@ class PersonWatchdog(
                 }
                 val held = now - (personPresentSince ?: now)
                 onPresenceHint(count, false)
-                if (held >= personHoldMs && canStartRecording()) {
+                if (held >= personHoldMs && canStartRecording() && !autoStartTriggered) {
+                    autoStartTriggered = true
                     personPresentSince = null
                     onAutoStartRecording()
                 }
@@ -71,6 +74,7 @@ class PersonWatchdog(
     fun resetTimers() {
         personPresentSince = null
         noPersonSince = null
+        autoStartTriggered = false
     }
 
     companion object {

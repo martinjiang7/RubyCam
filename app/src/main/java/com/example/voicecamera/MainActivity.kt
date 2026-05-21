@@ -72,6 +72,11 @@ class MainActivity : AppCompatActivity() {
     private var personWatchdog: PersonWatchdog? = null
     /** True between voice “开始录像” clip and [beginVideoCapture]. */
     private var videoStartPending = false
+    /**
+     * True from record request (voice clip / person auto-start) until [onRecordingStarted]
+     * or any abort — blocks duplicate auto-starts while Camera2 is opening.
+     */
+    private var videoCaptureInProgress = false
     private var lastPersonCount: Int = 0
     private var statusRotator: StatusRotator? = null
     private var voskVoiceHelper: VoskVoiceHelper? = null
@@ -104,6 +109,15 @@ class MainActivity : AppCompatActivity() {
     private var torchKeepOn = false
 
     private fun isVideoRecording(): Boolean = camera2RecordingActive
+
+    private fun isCaptureBusy(): Boolean =
+        isVideoRecording() || videoStartPending || videoCaptureInProgress
+
+    /** Clears startup latch so person auto-record can arm again. */
+    private fun endVideoCaptureStartup() {
+        videoCaptureInProgress = false
+        updatePreviewAspectButton()
+    }
 
     private fun stopActiveVideoRecording() {
         if (camera2RecordingActive) {
@@ -167,10 +181,7 @@ class MainActivity : AppCompatActivity() {
             if (!value) {
                 stopPreviewFramePersonDetection()
                 stopStatusRotator()
-                if (listeningResumeRunnable == null &&
-                    !isVideoRecording() &&
-                    !videoStartPending
-                ) {
+                if (listeningResumeRunnable == null && !isCaptureBusy()) {
                     binding.statusText.text = listeningStatusText()
                 }
             } else if (canRunStatusRotator()) {
@@ -255,16 +266,20 @@ class MainActivity : AppCompatActivity() {
         personWatchdog =
             PersonWatchdog(
                 isEnabled = { autoPersonRecordEnabled },
-                isRecording = { isVideoRecording() },
+                isRecording = { isVideoRecording() || videoCaptureInProgress },
                 isAutoStartedRecording = {
                     recordingStartMode == RecordingStartMode.PERSON_AUTO
                 },
-                canStartRecording = { !isVideoRecording() && !videoStartPending },
+                canStartRecording = { !isCaptureBusy() },
                 onAutoStartRecording = { runOnUiThread { startVideoRecordingAuto() } },
                 onAutoStopRecording = {
                     runOnUiThread {
                         setStatusTextRes(R.string.status_person_auto_stop)
-                        stopActiveVideoRecording()
+                        if (camera2RecordingActive) {
+                            stopActiveVideoRecording()
+                        } else if (videoCaptureInProgress) {
+                            abortPendingPersonAutoCapture()
+                        }
                     }
                 },
                 onPresenceHint = { count, recording ->
@@ -275,7 +290,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updatePersonPresenceStatus(personCount: Int, recording: Boolean) {
         lastPersonCount = personCount
-        if (!autoPersonRecordEnabled || recording || isVideoRecording() || videoStartPending) {
+        if (!autoPersonRecordEnabled || recording || isCaptureBusy()) {
             return
         }
         if (listeningResumeRunnable != null) return
@@ -291,8 +306,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun canRunStatusRotator(): Boolean =
         autoPersonRecordEnabled &&
-            !isVideoRecording() &&
-            !videoStartPending &&
+            !isCaptureBusy() &&
             listeningResumeRunnable == null
 
     private fun startStatusRotatorIfIdle() {
@@ -345,7 +359,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun cyclePreviewAspectMode() {
-        if (isVideoRecording() || videoStartPending) return
+        if (isCaptureBusy()) return
         previewAspectMode = previewAspectMode.next()
         applyPreviewAspectMode()
         rebindIdlePreviewForAspectChange()
@@ -354,7 +368,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Rebind idle CameraX preview + analysis when aspect mode changes. */
     private fun rebindIdlePreviewForAspectChange() {
-        if (!cameraStarted || isVideoRecording() || videoStartPending) return
+        if (!cameraStarted || isCaptureBusy()) return
         val entry = cameraEntries.getOrNull(cameraIndex) ?: return
         startIdlePreviewForEntry(entry)
         Log.i(
@@ -440,7 +454,7 @@ class MainActivity : AppCompatActivity() {
     private fun updatePreviewAspectButton() {
         val mode = previewAspectMode
         binding.btnPreviewAspect.text = getString(mode.labelRes)
-        val canChange = !isVideoRecording() && !videoStartPending
+        val canChange = !isCaptureBusy()
         binding.btnPreviewAspect.isEnabled = canChange
         binding.btnPreviewAspect.alpha = if (canChange) 1f else 0.45f
     }
@@ -638,7 +652,7 @@ class MainActivity : AppCompatActivity() {
         val analyzer = previewFramePersonAnalyzer ?: return
         analyzer.start(binding.previewView, idlePreview.previewDetectionRotation())
         personWatchdog?.resetTimers()
-        if (!isVideoRecording() && !videoStartPending) {
+        if (!isCaptureBusy()) {
             startStatusRotatorIfIdle()
         }
     }
@@ -980,7 +994,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startVideoRecording() {
-        if (!cameraStarted || isVideoRecording() || videoStartPending) return
+        if (!cameraStarted || isCaptureBusy()) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -994,14 +1008,22 @@ class MainActivity : AppCompatActivity() {
         pendingVideoPublishUri = createPendingVideoMediaUri(name)
         personWatchdog?.resetTimers()
 
+        videoCaptureInProgress = true
         // Play "开始录像" first so the announcement is NOT captured by the mic.
         videoStartPending = true
         updatePreviewAspectButton()
         playVoiceClipThenRun(R.raw.voice_start_video) {
             videoStartPending = false
             updatePreviewAspectButton()
-            if (isVideoRecording()) return@playVoiceClipThenRun
-            if (pendingVideoFile !== videoFile) return@playVoiceClipThenRun
+            if (isVideoRecording()) {
+                endVideoCaptureStartup()
+                return@playVoiceClipThenRun
+            }
+            if (pendingVideoFile !== videoFile) {
+                endVideoCaptureStartup()
+                return@playVoiceClipThenRun
+            }
+            if (!videoCaptureInProgress) return@playVoiceClipThenRun
             beginVideoCapture(videoFile, audioSidecar, autoStarted = false)
         }
     }
@@ -1010,7 +1032,7 @@ class MainActivity : AppCompatActivity() {
     private fun startVideoRecordingAuto() {
         if (!cameraStarted) return
         if (!autoPersonRecordEnabled) return
-        if (isVideoRecording() || videoStartPending) return
+        if (isCaptureBusy()) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -1025,13 +1047,21 @@ class MainActivity : AppCompatActivity() {
         personWatchdog?.resetTimers()
         setStatusTextRes(R.string.status_person_auto_start)
 
+        videoCaptureInProgress = true
         videoStartPending = true
         updatePreviewAspectButton()
         playVoiceClipThenRun(R.raw.voice_start_video) {
             videoStartPending = false
             updatePreviewAspectButton()
-            if (isVideoRecording()) return@playVoiceClipThenRun
-            if (pendingVideoFile !== videoFile) return@playVoiceClipThenRun
+            if (isVideoRecording()) {
+                endVideoCaptureStartup()
+                return@playVoiceClipThenRun
+            }
+            if (pendingVideoFile !== videoFile) {
+                endVideoCaptureStartup()
+                return@playVoiceClipThenRun
+            }
+            if (!videoCaptureInProgress) return@playVoiceClipThenRun
             beginVideoCapture(videoFile, audioSidecar, autoStarted = true)
         }
     }
@@ -1041,6 +1071,10 @@ class MainActivity : AppCompatActivity() {
         audioSidecar: File,
         autoStarted: Boolean,
     ) {
+        if (isVideoRecording()) return
+        if (!videoCaptureInProgress) {
+            videoCaptureInProgress = true
+        }
         if (::binding.isInitialized) {
             binding.previewView.removeCallbacks(deferredRestoreIdleRunnable)
         }
@@ -1052,6 +1086,7 @@ class MainActivity : AppCompatActivity() {
             recordingStartMode = null
             abandonPendingVideoMediaUri()
             clearPendingVideoFiles()
+            endVideoCaptureStartup()
             setStatusText(getString(R.string.status_error, "Could not start microphone for video"))
             scheduleReturnToListeningPrompt()
             return
@@ -1101,6 +1136,7 @@ class MainActivity : AppCompatActivity() {
         setTorch(false)
         recordingStartMode = null
         currentRecordPath = null
+        endVideoCaptureStartup()
         restoreIdlePreviewAfterRecording()
         voskVoiceHelper?.stopSharedMicCaptureForVideo()
         voskVoiceHelper?.resumeListeningAfterVideo()
@@ -1117,6 +1153,30 @@ class MainActivity : AppCompatActivity() {
             setStatusText(getString(R.string.status_error, showError))
         }
         scheduleReturnToListeningPrompt()
+    }
+
+    /**
+     * Person left frame during PERSON_AUTO startup (voice clip / Camera2 open) — cancel without
+     * treating it as a record failure.
+     */
+    private fun abortPendingPersonAutoCapture() {
+        if (camera2RecordingActive) {
+            stopActiveVideoRecording()
+            return
+        }
+        if (!videoCaptureInProgress) return
+        val vf = pendingVideoFile
+        val af = pendingAudioSidecar
+        if (vf == null || af == null) {
+            endVideoCaptureStartup()
+            personWatchdog?.resetTimers()
+            scheduleReturnToListeningPrompt()
+            return
+        }
+        cancelPendingCamera2Start()
+        recordSessionController?.camera2?.stopRecording()
+        abortVideoCaptureStart(vf, af, showError = null)
+        personWatchdog?.resetTimers()
     }
 
     private fun facingLabel(facing: Int): String =
@@ -1176,6 +1236,7 @@ class MainActivity : AppCompatActivity() {
             object : Camera2VideoRecorder.Callback {
                 override fun onRecordingStarted(config: Camera2VideoRecorder.VideoConfig) {
                     camera2RecordingActive = true
+                    endVideoCaptureStartup()
                     attachCamera2EmbeddedPreview(config, entry.facing)
                     Log.i(
                         TAG,
@@ -1197,6 +1258,7 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onRecordingStopped(path: String, success: Boolean, error: String?) {
                     camera2RecordingActive = false
+                    endVideoCaptureStartup()
                     cancelCamera2PersonAutoMaxDurationCap()
                     val hadError = !success || error != null
                     val errText = error ?: "Camera2 stop failed"
@@ -1205,6 +1267,7 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onError(message: String) {
                     cancelCamera2PersonAutoMaxDurationCap()
+                    endVideoCaptureStartup()
                     if (camera2RecordingActive) {
                         camera2RecordingActive = false
                         onVideoRecordingEnded(hadError = true, errText = message)
@@ -1295,6 +1358,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun onVideoRecordingEnded(hadError: Boolean, errText: String?) {
         cancelCamera2PersonAutoMaxDurationCap()
+        endVideoCaptureStartup()
         detachCamera2EmbeddedPreview()
         releaseRecordingEmbeddedSurface()
         setTopBarVideoRecording(false)
@@ -1888,6 +1952,7 @@ class MainActivity : AppCompatActivity() {
         binding.previewView.removeCallbacks(deferredRestoreIdleRunnable)
         cancelPendingCamera2Start()
         cancelCamera2PersonAutoMaxDurationCap()
+        endVideoCaptureStartup()
         detachCamera2EmbeddedPreview()
         releaseRecordingEmbeddedSurface()
         photoPublishExecutor.shutdownNow()

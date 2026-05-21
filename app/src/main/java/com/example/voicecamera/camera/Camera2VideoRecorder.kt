@@ -12,6 +12,7 @@ import android.hardware.camera2.params.StreamConfigurationMap
 import android.media.CamcorderProfile
 import android.media.Image
 import android.media.ImageReader
+import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
@@ -755,12 +756,14 @@ class Camera2VideoRecorder(context: Context) {
             }
             return
         }
+        var recorderStopFailed = false
         try {
             if (encoderWasRunning) {
                 try {
                     mediaRecorder?.stop()
                 } catch (e: Exception) {
-                    Log.i(TAG, "MediaRecorder.stop after record: ${e.message}")
+                    recorderStopFailed = true
+                    Log.w(TAG, "MediaRecorder.stop after record: ${e.message}")
                 }
             }
             captureSession?.stopRepeating()
@@ -769,7 +772,8 @@ class Camera2VideoRecorder(context: Context) {
             Log.w(TAG, "stop session", e)
         }
         isRecording = false
-        val path = outputFile?.absolutePath
+        val recordedFile = outputFile
+        val path = recordedFile?.absolutePath
         closeCamera()
         releaseRecorderQuietly()
         releaseAnalysisQuietly()
@@ -779,8 +783,44 @@ class Camera2VideoRecorder(context: Context) {
         if (cameraOpenCloseLock.availablePermits() == 0) {
             cameraOpenCloseLock.release()
         }
-        if (path != null || !success || error != null) {
-            postStopped(success = success, error = error)
+        var effectiveSuccess = success
+        var effectiveError = error
+        if (encoderWasRunning && success) {
+            if (recorderStopFailed || !isValidRecordingOutput(recordedFile)) {
+                effectiveSuccess = false
+                effectiveError = "Recording too short or stop failed"
+                Log.w(
+                    TAG,
+                    "invalid recording output path=$path len=${recordedFile?.length() ?: 0L} " +
+                        "stopFailed=$recorderStopFailed",
+                )
+            }
+        }
+        if (path != null || !effectiveSuccess || effectiveError != null) {
+            postStopped(success = effectiveSuccess, error = effectiveError)
+        }
+    }
+
+    /** Rejects empty/corrupt MP4 before MainActivity attempts mux/publish. */
+    private fun isValidRecordingOutput(file: File?): Boolean {
+        if (file == null || !file.exists() || file.length() < MIN_RECORDING_BYTES) {
+            return false
+        }
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val ms =
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()
+            ms != null && ms > 0L
+        } catch (e: Exception) {
+            Log.w(TAG, "recording output probe failed", e)
+            false
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -987,6 +1027,8 @@ class Camera2VideoRecorder(context: Context) {
 
     companion object {
         private const val TAG = "VoiceCamera"
+        /** Minimum video-only MP4 size accepted after [MediaRecorder.stop]. */
+        private const val MIN_RECORDING_BYTES = 10 * 1024L
         const val TARGET_UHD_WIDTH = 3840
         const val TARGET_UHD_HEIGHT = 2160
         private const val FRONT_MAX_WIDTH = 1920
