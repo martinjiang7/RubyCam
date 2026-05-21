@@ -69,6 +69,9 @@ class Camera2PreviewController(
     private var torchOn: Boolean = false
     private var hasFlashUnit: Boolean = false
 
+    /** Fired on the main thread after idle preview session is configured and transform applied. */
+    var onPreviewStreaming: (() -> Unit)? = null
+
     private val displayManager =
         activity.getSystemService(android.content.Context.DISPLAY_SERVICE) as DisplayManager
     private val displayListener =
@@ -145,6 +148,7 @@ class Camera2PreviewController(
             hasFlashUnit =
                 ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
         }
+        scheduleTransformApply()
         openPreviewIfConfigured()
     }
 
@@ -319,7 +323,7 @@ class Camera2PreviewController(
                 override fun onConfigured(session: CameraCaptureSession) {
                     captureSession = CaptureSession(session, outputs)
                     startPreviewRepeating(session)
-                    activity.runOnUiThread { scheduleTransformApply() }
+                    notifyPreviewStreaming()
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
@@ -330,6 +334,7 @@ class Camera2PreviewController(
                         createPreviewSession(device, previewOut)
                     } else {
                         pauseImmediately()
+                        notifyPreviewRebindFinished()
                     }
                 }
             }
@@ -475,15 +480,31 @@ class Camera2PreviewController(
     }
 
     private fun scheduleTransformApply() {
+        activity.runOnUiThread { applyTransformIfReady() }
+    }
+
+    private fun applyTransformIfReady() {
+        Camera2TextureViewTransform.apply(
+            textureView,
+            bufferSize,
+            sensorOrientation,
+            lensFacing,
+            activityDisplay(),
+            fitCenter = fitCenter,
+        )
+    }
+
+    private fun notifyPreviewStreaming() {
         activity.runOnUiThread {
-            Camera2TextureViewTransform.apply(
-                textureView,
-                bufferSize,
-                sensorOrientation,
-                lensFacing,
-                activityDisplay(),
-                fitCenter = fitCenter,
-            )
+            applyTransformIfReady()
+            onPreviewStreaming?.invoke()
+        }
+    }
+
+    /** Restores UI after a failed aspect/camera rebind (e.g. fade-out waiting for stream). */
+    private fun notifyPreviewRebindFinished() {
+        activity.runOnUiThread {
+            onPreviewStreaming?.invoke()
         }
     }
 

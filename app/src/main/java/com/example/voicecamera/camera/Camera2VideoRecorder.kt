@@ -171,6 +171,7 @@ class Camera2VideoRecorder(context: Context) {
         manager: CameraManager = getCameraManager(),
         analysisRequest: Size? = null,
         aspectRatio: Float = 16f / 9f,
+        tier: CaptureResolutionTier = CaptureResolutionTier.HIGHEST,
     ): VideoConfig? {
         val cameraId = findCameraId(manager) ?: return null
         val characteristics = manager.getCameraCharacteristics(cameraId)
@@ -185,6 +186,7 @@ class Camera2VideoRecorder(context: Context) {
             yuvSizes,
             analysisRequest,
             aspectRatio,
+            tier,
         )
     }
 
@@ -195,6 +197,7 @@ class Camera2VideoRecorder(context: Context) {
         yuvSizes: Array<Size> = emptyArray(),
         analysisRequest: Size? = null,
         aspectRatio: Float = 16f / 9f,
+        tier: CaptureResolutionTier = CaptureResolutionTier.HIGHEST,
     ): VideoConfig? {
         val displayRotationSeed = takeDisplayRotationSeedOrNull()
         Log.i(
@@ -202,7 +205,7 @@ class Camera2VideoRecorder(context: Context) {
             "[OrientationHintSeed] consumed for resolve: " +
                 (displayRotationSeed?.let { "degrees=$it" } ?: "null (will use app WM defaultDisplay)"),
         )
-        Log.i(TAG, "Camera2: resolveVideoConfig aspectRatio=$aspectRatio cameraId=$cameraId")
+        Log.i(TAG, "Camera2: resolveVideoConfig aspectRatio=$aspectRatio tier=$tier cameraId=$cameraId")
         val targetUhd = Size(TARGET_UHD_WIDTH, TARGET_UHD_HEIGHT)
         var profile: CamcorderProfile? = null
         val useProfileOnly = false
@@ -213,7 +216,34 @@ class Camera2VideoRecorder(context: Context) {
 
         val mode16x9 = aspectMatches(aspectRatio, 16f / 9f)
 
-        if (mode16x9) {
+        if (tier != CaptureResolutionTier.HIGHEST) {
+            val resolved =
+                CaptureResolutionResolver.resolveVideoSize(
+                    recSizes,
+                    aspectRatio,
+                    tier,
+                    cameraId,
+                    lensFacing,
+                ) ?: run {
+                    Log.e(TAG, "Camera2: no video size for tier=$tier cameraId=$cameraId")
+                    return null
+                }
+            videoSize = resolved.size
+            sourceLabel = resolved.sourceLabel
+            profile = findCamcorderProfileForSize(cameraId, videoSize)
+            if (profile != null) {
+                bitrate = profile.videoBitRate.coerceAtLeast(DEFAULT_BITRATE / 2)
+                frameRate = profile.videoFrameRate.coerceAtLeast(DEFAULT_FRAME_RATE)
+                sourceLabel += " (CamcorderProfile hint)"
+            } else {
+                val qualityHint = CaptureResolutionResolver.profileQualityForSize(videoSize)
+                if (qualityHint != null && hasCamcorderProfile(cameraId, qualityHint)) {
+                    profile = getCamcorderProfile(cameraId, qualityHint)
+                    bitrate = profile.videoBitRate.coerceAtLeast(DEFAULT_BITRATE / 2)
+                    frameRate = profile.videoFrameRate.coerceAtLeast(DEFAULT_FRAME_RATE)
+                }
+            }
+        } else if (mode16x9) {
             when {
                 hasCamcorderProfile(cameraId, CamcorderProfile.QUALITY_2160P) -> {
                     profile = getCamcorderProfile(cameraId, CamcorderProfile.QUALITY_2160P)
@@ -286,7 +316,9 @@ class Camera2VideoRecorder(context: Context) {
             frameRate = profile.videoFrameRate.coerceAtLeast(DEFAULT_FRAME_RATE)
         }
 
-        if (lensFacing == CameraCharacteristics.LENS_FACING_FRONT) {
+        if (CaptureResolutionResolver.FRONT_VIDEO_CAP_ENABLED &&
+            lensFacing == CameraCharacteristics.LENS_FACING_FRONT
+        ) {
             val capped = capFrontVideoSize(videoSize, profile, recSizes, sourceLabel, aspectRatio)
             videoSize = capped.first
             profile = capped.second

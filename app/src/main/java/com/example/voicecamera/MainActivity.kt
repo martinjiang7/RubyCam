@@ -43,6 +43,8 @@ import com.example.voicecamera.camera.Camera2TextureViewTransform
 import com.example.voicecamera.camera.Camera2VideoRecorder
 import com.example.voicecamera.camera.CameraEntry
 import com.example.voicecamera.camera.CameraEnumerator
+import com.example.voicecamera.camera.CaptureResolutionResolver
+import com.example.voicecamera.camera.CaptureResolutionTier
 import com.example.voicecamera.camera.RecordSessionController
 import com.example.voicecamera.camera.VideoProbe
 import com.example.voicecamera.databinding.ActivityMainBinding
@@ -197,6 +199,13 @@ class MainActivity : AppCompatActivity() {
         get() = prefs().getBoolean(PREF_AUDIO_FEEDBACK, false)
         set(value) {
             prefs().edit().putBoolean(PREF_AUDIO_FEEDBACK, value).apply()
+        }
+
+    /** Photo + video capture quality tier (preview stream unchanged). Default highest. */
+    private var captureResolutionTier: CaptureResolutionTier
+        get() = CaptureResolutionTier.fromPref(prefs().getString(PREF_CAPTURE_RESOLUTION, null))
+        set(value) {
+            prefs().edit().putString(PREF_CAPTURE_RESOLUTION, value.prefValue).apply()
         }
 
     /** Idle preview framing: full bleed, 16:9, or 4:3 letterbox. */
@@ -366,10 +375,15 @@ class MainActivity : AppCompatActivity() {
         updatePreviewAspectButton()
     }
 
-    /** Rebind idle CameraX preview + analysis when aspect mode changes. */
+    /** Rebind idle Camera2 preview when aspect mode changes. */
     private fun rebindIdlePreviewForAspectChange() {
         if (!cameraStarted || isCaptureBusy()) return
         val entry = cameraEntries.getOrNull(cameraIndex) ?: return
+        binding.previewView.alpha = 0f
+        idlePreview.onPreviewStreaming = {
+            binding.previewView.alpha = 1f
+            idlePreview.onPreviewStreaming = null
+        }
         startIdlePreviewForEntry(entry)
         Log.i(
             TAG,
@@ -638,10 +652,18 @@ class MainActivity : AppCompatActivity() {
                 target,
                 previewAspectMode.previewAspectRatio(),
             )
+        val aspect = previewAspectMode.previewAspectRatio()
+        val tier = captureResolutionTier
+        val mgr = getSystemService(CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+        val jpegSizes = CaptureResolutionResolver.queryJpegSizes(mgr, entry.cameraId)
+        val jpegSize =
+            CaptureResolutionResolver.resolveJpegSize(jpegSizes, aspect, tier)
+                ?: android.util.Size(1920, 1080)
         val config =
             Camera2PreviewController.Config(
                 cameraId = entry.cameraId,
                 previewSize = previewSize,
+                jpegSize = jpegSize,
             )
         idlePreview.configure(config)
         startPreviewFramePersonDetection()
@@ -1298,6 +1320,7 @@ class MainActivity : AppCompatActivity() {
                     val config =
                         recorder.resolveVideoConfig(
                             aspectRatio = recordAspect,
+                            tier = captureResolutionTier,
                         )
                     runOnUiThread {
                         if (pendingVideoFile !== videoFile) {
@@ -1912,6 +1935,39 @@ class MainActivity : AppCompatActivity() {
         ll.addView(audioFeedbackRow)
         addLine(getString(R.string.settings_audio_feedback_hint))
 
+        addLine(getString(R.string.settings_capture_resolution), big = true)
+        val resolutionGroup = android.widget.RadioGroup(this).apply {
+            orientation = android.widget.RadioGroup.VERTICAL
+        }
+        val resolutionOptions =
+            listOf(
+                CaptureResolutionTier.HIGHEST to R.string.settings_resolution_highest,
+                CaptureResolutionTier.UHD to R.string.settings_resolution_uhd,
+                CaptureResolutionTier.FHD to R.string.settings_resolution_fhd,
+                CaptureResolutionTier.SD to R.string.settings_resolution_sd,
+            )
+        val currentTier = captureResolutionTier
+        for ((tier, labelRes) in resolutionOptions) {
+            val rb =
+                android.widget.RadioButton(this).apply {
+                    id = android.view.View.generateViewId()
+                    text = getString(labelRes)
+                    isChecked = tier == currentTier
+                    isEnabled = !isCaptureBusy()
+                    setOnCheckedChangeListener { _, checked ->
+                        if (!checked) return@setOnCheckedChangeListener
+                        if (captureResolutionTier == tier) return@setOnCheckedChangeListener
+                        captureResolutionTier = tier
+                        if (!isCaptureBusy() && cameraStarted) {
+                            cameraEntries.getOrNull(cameraIndex)?.let { startIdlePreviewForEntry(it) }
+                        }
+                    }
+                }
+            resolutionGroup.addView(rb)
+        }
+        ll.addView(resolutionGroup)
+        addLine(getString(R.string.settings_capture_resolution_hint))
+
         if (info != null) {
             addLine(getString(R.string.settings_server_url, info.serverUrl))
             addLine(getString(R.string.settings_pin, info.pin))
@@ -2000,6 +2056,7 @@ class MainActivity : AppCompatActivity() {
         private const val PREFS_NAME = "voicecamera_prefs"
         private const val PREF_AUTO_PERSON_RECORD = "auto_person_record"
         private const val PREF_AUDIO_FEEDBACK = "audio_feedback"
+        private const val PREF_CAPTURE_RESOLUTION = "capture_resolution"
         private const val PREF_PREVIEW_ASPECT = "preview_aspect"
         private const val LISTENING_STATUS_RESUME_MS = 900L
 

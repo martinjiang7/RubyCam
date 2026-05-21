@@ -58,6 +58,12 @@
     <string name="settings_auto_person_hint">Start after 2\u00A0s with a person; stop 5\u00A0s after everyone leaves.</string>
     <string name="settings_audio_feedback">Audio feedback (shutter and voice prompts)</string>
     <string name="settings_audio_feedback_hint">When off, recording still starts and stops normally without spoken cues.</string>
+    <string name="settings_capture_resolution">Photo / recording resolution</string>
+    <string name="settings_resolution_highest">Highest (device maximum)</string>
+    <string name="settings_resolution_uhd">UHD (4K)</string>
+    <string name="settings_resolution_fhd">FHD (1080p)</string>
+    <string name="settings_resolution_sd">SD (720p / 480p)</string>
+    <string name="settings_capture_resolution_hint">Applies to photos and videos for the current 16:9 or 4:3 aspect. If a tier is unavailable on this camera, the app uses the next lower setting.</string>
     <string name="status_person_watching">Person detection: %1$d in view (hold 2\u00A0s to auto-record).</string>
     <string name="status_person_watching_none">Person detection: watching (no one in view).</string>
     <string name="status_person_auto_start">Person detected \u2014 starting recording\u2026</string>
