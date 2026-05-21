@@ -47,8 +47,7 @@ What the app does today (v5.0)
      no parallel YUV analysis stream).
    - **Aspect-matched recording:** Encoded resolution follows the preview aspect
      toggle — 16:9 picks max UHD 16:9 (e.g. 3840×2160 back); 4:3 picks max 4:3
-     (e.g. 4032×3024 back). Front camera ≤1080p video cap is temporarily disabled
-     (FRONT_VIDEO_CAP_ENABLED=false) for S9 uncapped testing.
+     (e.g. 4032×3024 back). Front and back use the same resolution tier for encode.
      Recorded framing matches idle preview (same sensor crop; FIT_CENTER is display-only).
    - **Embedded record preview:** Optional low-res TextureView surface (≤720p,
      aspect-matched to encode size) so live preview continues during record.

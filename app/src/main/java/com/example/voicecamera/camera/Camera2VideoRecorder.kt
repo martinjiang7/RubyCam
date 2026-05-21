@@ -222,8 +222,6 @@ class Camera2VideoRecorder(context: Context) {
                     recSizes,
                     aspectRatio,
                     tier,
-                    cameraId,
-                    lensFacing,
                 ) ?: run {
                     Log.e(TAG, "Camera2: no video size for tier=$tier cameraId=$cameraId")
                     return null
@@ -314,15 +312,6 @@ class Camera2VideoRecorder(context: Context) {
         if (profile != null && !useProfileOnly) {
             bitrate = profile.videoBitRate.coerceAtLeast(DEFAULT_BITRATE / 2)
             frameRate = profile.videoFrameRate.coerceAtLeast(DEFAULT_FRAME_RATE)
-        }
-
-        if (CaptureResolutionResolver.FRONT_VIDEO_CAP_ENABLED &&
-            lensFacing == CameraCharacteristics.LENS_FACING_FRONT
-        ) {
-            val capped = capFrontVideoSize(videoSize, profile, recSizes, sourceLabel, aspectRatio)
-            videoSize = capped.first
-            profile = capped.second
-            sourceLabel = capped.third
         }
 
         val orientationHint = computeOrientationHint(characteristics, displayRotationSeed)
@@ -930,46 +919,6 @@ class Camera2VideoRecorder(context: Context) {
         Handler(appContext.mainLooper).post(block)
     }
 
-    /**
-     * Selfie sensors often hang when asked for 4K via CamcorderProfile; cap to the best ≤1080p
-     * size the HAL lists for MediaRecorder.
-     */
-    private fun capFrontVideoSize(
-        requested: Size,
-        profile: CamcorderProfile?,
-        recSizes: Array<Size>,
-        sourceLabel: String,
-        aspectRatio: Float,
-    ): Triple<Size, CamcorderProfile?, String> {
-        val maxLong = maxOf(FRONT_MAX_WIDTH, FRONT_MAX_HEIGHT)
-        val maxShort = minOf(FRONT_MAX_WIDTH, FRONT_MAX_HEIGHT)
-        val maxPixels = FRONT_MAX_WIDTH.toLong() * FRONT_MAX_HEIGHT
-        if (requested.width.toLong() * requested.height <= maxPixels) {
-            return Triple(requested, profile, sourceLabel)
-        }
-        val within =
-            recSizes
-                .filter { aspectClose(it, aspectRatio) }
-                .filter { s ->
-                    val longE = maxOf(s.width, s.height)
-                    val shortE = minOf(s.width, s.height)
-                    longE <= maxLong &&
-                        shortE <= maxShort &&
-                        s.width.toLong() * s.height <= maxPixels
-                }
-                .maxByOrNull { it.width.toLong() * it.height }
-        val picked =
-            within
-                ?: pickMaxAspect(recSizes, aspectRatio)
-                ?: pickLargest(recSizes)
-                ?: requested
-        val label =
-            "$sourceLabel; front cap ${picked.width}x${picked.height} " +
-                "(was ${requested.width}x${requested.height})"
-        Log.i(TAG, "Camera2: $label")
-        return Triple(picked, null, label)
-    }
-
     private fun findCamcorderProfileForSize(cameraId: String, size: Size): CamcorderProfile? {
         val qualities =
             intArrayOf(
@@ -1063,8 +1012,6 @@ class Camera2VideoRecorder(context: Context) {
         private const val MIN_RECORDING_BYTES = 10 * 1024L
         const val TARGET_UHD_WIDTH = 3840
         const val TARGET_UHD_HEIGHT = 2160
-        private const val FRONT_MAX_WIDTH = 1920
-        private const val FRONT_MAX_HEIGHT = 1080
         private const val DEFAULT_BITRATE = 20_000_000
         private const val DEFAULT_FRAME_RATE = 30
         /** Max pixels for Camera2 TextureView preview stream (≤720p). */

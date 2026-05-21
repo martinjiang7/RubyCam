@@ -34,9 +34,6 @@ enum class CaptureResolutionTier(val prefValue: String) {
  */
 object CaptureResolutionResolver {
 
-    /** Set false to test uncapped front video on device; re-enable if hangs return. */
-    const val FRONT_VIDEO_CAP_ENABLED = false
-
     private const val TAG = "VoiceCamera"
 
     private const val UHD_LONG_EDGE = 3840
@@ -83,8 +80,6 @@ object CaptureResolutionResolver {
         recSizes: Array<Size>,
         aspectRatio: Float,
         tier: CaptureResolutionTier,
-        cameraId: String,
-        lensFacing: Int,
     ): ResolvedVideoSize? {
         if (recSizes.isEmpty()) return null
         if (tier == CaptureResolutionTier.HIGHEST) {
@@ -92,17 +87,8 @@ object CaptureResolutionResolver {
         }
         val resolved =
             resolveWithFallback(recSizes, aspectRatio, tier) ?: return null
-        var size = resolved.first
-        var label = resolved.third
-        if (FRONT_VIDEO_CAP_ENABLED &&
-            lensFacing == CameraCharacteristics.LENS_FACING_FRONT
-        ) {
-            val capped = capFrontSize(size, recSizes, aspectRatio)
-            size = capped.first
-            label = capped.second
-        }
-        Log.i(TAG, "Video size ${size.width}x${size.height} $label")
-        return ResolvedVideoSize(size, resolved.second, label)
+        Log.i(TAG, "Video size ${resolved.first.width}x${resolved.first.height} ${resolved.third}")
+        return ResolvedVideoSize(resolved.first, resolved.second, resolved.third)
     }
 
     private fun resolveWithFallback(
@@ -224,37 +210,6 @@ object CaptureResolutionResolver {
                 }
             CaptureResolutionTier.HIGHEST -> null
         }
-
-    private fun capFrontSize(
-        requested: Size,
-        sizes: Array<Size>,
-        aspectRatio: Float,
-    ): Pair<Size, String> {
-        val maxLong = FHD_LONG_EDGE
-        val maxShort = FHD_SHORT_EDGE
-        val maxPixels = FHD_LONG_EDGE.toLong() * FHD_SHORT_EDGE
-        if (requested.width.toLong() * requested.height <= maxPixels) {
-            return requested to "tier capped for front"
-        }
-        val within =
-            sizes
-                .filter { aspectClose(it, aspectRatio) }
-                .filter { s ->
-                    val longE = maxOf(s.width, s.height)
-                    val shortE = minOf(s.width, s.height)
-                    longE <= maxLong &&
-                        shortE <= maxShort &&
-                        s.width.toLong() * s.height <= maxPixels
-                }
-                .maxByOrNull { it.width.toLong() * it.height }
-        val picked =
-            within
-                ?: Camera2VideoRecorder.pickMaxAspect(sizes, aspectRatio)
-                ?: Camera2VideoRecorder.pickLargest(sizes)
-                ?: requested
-        return picked to
-            "front cap ${picked.width}x${picked.height} (was ${requested.width}x${requested.height})"
-    }
 
     fun aspectClose(size: Size, aspect: Float, tolerance: Float = 0.03f): Boolean {
         if (size.height <= 0) return false
