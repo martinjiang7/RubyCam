@@ -39,8 +39,9 @@ What the app does today (v5.0)
      between the app top bar and the Android navigation bar. Transform uses
      Camera2TextureViewTransform (FIT_CENTER, display rotation only).
    - **Preview aspect toggle (16:9 ↔ 4:3):** Top-bar button switches HAL preview
-     stream aspect only; the TextureView always fills the container. Idle buffers
-     are typically 1920×1080 (16:9) or 1280×960 (4:3) on back camera.
+     stream aspect only; the TextureView always fills the container. A snapshot blur
+     overlay masks the Camera2 rebind so the transition shows original → blur → new aspect.
+     Idle buffers are typically 1920×1080 (16:9) or 1280×960 (4:3) on back camera.
    - **Recording:** Camera2VideoRecorder + MediaRecorder (video-only in MP4).
      External mic audio is muxed via VideoPcmAacMuxer. Manual and person-auto
      both use the same Camera2 record path (record + embedded TextureView preview;

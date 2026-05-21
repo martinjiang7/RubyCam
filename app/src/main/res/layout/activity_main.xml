@@ -6,17 +6,23 @@
     android:background="@android:color/black"
     android:fitsSystemWindows="false">
 
-    <TextureView
-        android:id="@+id/previewView"
+    <FrameLayout
+        android:id="@+id/previewContainer"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:clickable="true"
-        android:focusable="true"
-        android:contentDescription="@string/preview_tap_desc"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/topBar" />
+        app:layout_constraintTop_toBottomOf="@id/topBar">
+
+        <TextureView
+            android:id="@+id/previewView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clickable="true"
+            android:focusable="true"
+            android:contentDescription="@string/preview_tap_desc" />
+    </FrameLayout>
 
     <LinearLayout
         android:id="@+id/topBar"

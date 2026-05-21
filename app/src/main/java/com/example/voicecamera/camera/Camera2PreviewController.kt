@@ -22,6 +22,7 @@ import android.view.Display
 import android.view.Surface
 import android.view.TextureView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.doOnLayout
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.Semaphore
@@ -72,6 +73,8 @@ class Camera2PreviewController(
     /** Fired on the main thread after idle preview session is configured and transform applied. */
     var onPreviewStreaming: (() -> Unit)? = null
 
+    private val pendingFrameCallbacks = mutableListOf<() -> Unit>()
+
     private val displayManager =
         activity.getSystemService(android.content.Context.DISPLAY_SERVICE) as DisplayManager
     private val displayListener =
@@ -113,7 +116,12 @@ class Camera2PreviewController(
                     return true
                 }
 
-                override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) {}
+                override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) {
+                    if (pendingFrameCallbacks.isEmpty()) return
+                    val callbacks = pendingFrameCallbacks.toList()
+                    pendingFrameCallbacks.clear()
+                    callbacks.forEach { it() }
+                }
             }
         textureView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             scheduleTransformApply()
@@ -133,6 +141,11 @@ class Camera2PreviewController(
     /** Re-applies the TextureView matrix after layout size changes (e.g. aspect-mode toggle). */
     fun refreshTransform() {
         scheduleTransformApply()
+    }
+
+    /** Runs [action] on the main thread after the next composited preview frame. */
+    fun runAfterNextPreviewFrame(action: () -> Unit) {
+        activity.runOnUiThread { pendingFrameCallbacks.add(action) }
     }
 
     fun configure(config: Config) {
@@ -483,7 +496,15 @@ class Camera2PreviewController(
         activity.runOnUiThread { applyTransformIfReady() }
     }
 
-    private fun applyTransformIfReady() {
+    private fun applyTransformIfReady(retryCount: Int = 0) {
+        if (textureView.width <= 0 || textureView.height <= 0) {
+            if (retryCount < 12) {
+                textureView.post { applyTransformIfReady(retryCount + 1) }
+            } else {
+                Log.w(TAG, "transform skipped: view still 0x0 after retries")
+            }
+            return
+        }
         Camera2TextureViewTransform.apply(
             textureView,
             bufferSize,
@@ -496,8 +517,10 @@ class Camera2PreviewController(
 
     private fun notifyPreviewStreaming() {
         activity.runOnUiThread {
-            applyTransformIfReady()
-            onPreviewStreaming?.invoke()
+            textureView.doOnLayout {
+                applyTransformIfReady()
+                onPreviewStreaming?.invoke()
+            }
         }
     }
 

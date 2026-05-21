@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.animation.ValueAnimator
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.view.Display
 import android.hardware.camera2.CameraCharacteristics
 import android.util.TypedValue
@@ -28,6 +29,8 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.widget.CheckBox
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -107,6 +110,11 @@ class MainActivity : AppCompatActivity() {
     private var cameraStarted = false
     private var cameraEntries: List<CameraEntry> = emptyList()
     private var cameraIndex = 0
+    /** Blocks double-taps while aspect snapshot blur + Camera2 rebind runs. */
+    private var aspectTransitionInProgress = false
+    private var aspectTransitionSession: PreviewAspectTransition.Session? = null
+    private var aspectTransitionOverlay: ImageView? = null
+    private var aspectTransitionTimeoutRunnable: Runnable? = null
     /** True while a video is recording → keep torch on through camera-flip etc. */
     private var torchKeepOn = false
 
@@ -368,26 +376,135 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun cyclePreviewAspectMode() {
-        if (isCaptureBusy()) return
+        if (isCaptureBusy() || aspectTransitionInProgress) return
         previewAspectMode = previewAspectMode.next()
-        applyPreviewAspectMode()
-        rebindIdlePreviewForAspectChange()
         updatePreviewAspectButton()
+        beginPreviewAspectTransition()
     }
 
-    /** Rebind idle Camera2 preview when aspect mode changes. */
-    private fun rebindIdlePreviewForAspectChange() {
+    /** Snapshot blur overlay, then rebind idle Camera2 preview for the new aspect. */
+    private fun beginPreviewAspectTransition() {
         if (!cameraStarted || isCaptureBusy()) return
         val entry = cameraEntries.getOrNull(cameraIndex) ?: return
-        binding.previewView.alpha = 0f
-        idlePreview.onPreviewStreaming = {
-            binding.previewView.alpha = 1f
+
+        aspectTransitionInProgress = true
+        val srcRect = previewSnapshotSrcRect()
+        if (srcRect == null) {
+            aspectTransitionInProgress = false
+            rebindIdlePreviewForAspectChangeFallback(entry)
+            return
+        }
+        PreviewAspectTransition.beginSession(this, srcRect) { session ->
+            if (session == null) {
+                aspectTransitionInProgress = false
+                rebindIdlePreviewForAspectChangeFallback(entry)
+                return@beginSession
+            }
+
+            aspectTransitionSession?.recycle()
+            aspectTransitionSession = session
+            scheduleAspectTransitionTimeout()
+
+            val overlay = createAspectTransitionOverlay()
+            PreviewAspectTransition.animateBlurIn(overlay, session) {
+                applyPreviewAspectMode()
+                idlePreview.onPreviewStreaming = {
+                    finishPreviewAspectTransition()
+                }
+                startIdlePreviewForEntry(entry)
+                Log.i(
+                    TAG,
+                    "Preview aspect → ${previewAspectMode.name} preview=${idlePreviewTargetSize()}",
+                )
+            }
+        }
+    }
+
+    private fun createAspectTransitionOverlay(): ImageView {
+        removeAspectTransitionOverlay()
+        return ImageView(this).apply {
+            layoutParams =
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                )
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            binding.previewContainer.addView(this)
+            aspectTransitionOverlay = this
+        }
+    }
+
+    private fun removeAspectTransitionOverlay() {
+        aspectTransitionOverlay?.let { overlay ->
+            overlay.animate().cancel()
+            binding.previewContainer.removeView(overlay)
+            aspectTransitionOverlay = null
+        }
+    }
+
+    private fun finishPreviewAspectTransition() {
+        cancelAspectTransitionTimeout()
+        idlePreview.onPreviewStreaming = null
+        val session = aspectTransitionSession
+        val overlay = aspectTransitionOverlay
+        if (overlay == null) {
+            aspectTransitionSession = null
+            aspectTransitionInProgress = false
+            return
+        }
+        idlePreview.runAfterNextPreviewFrame {
+            PreviewAspectTransition.fadeOutOverlay(overlay, session) {
+                removeAspectTransitionOverlay()
+                aspectTransitionSession = null
+                aspectTransitionInProgress = false
+            }
+        }
+    }
+
+    /** Clears overlay / transition state; keeps live TextureView visible. */
+    private fun ensurePreviewVisible() {
+        cancelAspectTransitionTimeout()
+        binding.previewView.alpha = 1f
+        if (::idlePreview.isInitialized) {
             idlePreview.onPreviewStreaming = null
         }
+        PreviewAspectTransition.dismissOverlayImmediate(
+            aspectTransitionOverlay,
+            aspectTransitionSession,
+        )
+        removeAspectTransitionOverlay()
+        aspectTransitionSession = null
+        aspectTransitionInProgress = false
+    }
+
+    private fun scheduleAspectTransitionTimeout() {
+        cancelAspectTransitionTimeout()
+        val r =
+            Runnable {
+                if (!aspectTransitionInProgress) return@Runnable
+                Log.w(TAG, "aspect transition timeout — forcing preview visible")
+                ensurePreviewVisible()
+            }
+        aspectTransitionTimeoutRunnable = r
+        binding.previewView.postDelayed(r, ASPECT_TRANSITION_TIMEOUT_MS)
+    }
+
+    private fun cancelAspectTransitionTimeout() {
+        aspectTransitionTimeoutRunnable?.let { binding.previewView.removeCallbacks(it) }
+        aspectTransitionTimeoutRunnable = null
+    }
+
+    /** Rebind without snapshot overlay when PixelCopy is unavailable. */
+    private fun rebindIdlePreviewForAspectChangeFallback(entry: CameraEntry) {
+        ensurePreviewVisible()
+        applyPreviewAspectMode()
         startIdlePreviewForEntry(entry)
         Log.i(
             TAG,
-            "Preview aspect → ${previewAspectMode.name} preview=${idlePreviewTargetSize()}",
+            "Preview aspect → ${previewAspectMode.name} preview=${idlePreviewTargetSize()} (no snapshot)",
         )
     }
 
@@ -402,6 +519,17 @@ class MainActivity : AppCompatActivity() {
             insets
         }
         ViewCompat.requestApplyInsets(binding.root)
+    }
+
+    /** Window-space crop for aspect-transition snapshot (preview strip under top bar). */
+    private fun previewSnapshotSrcRect(): Rect? {
+        val bounds = previewContainerBounds() ?: return null
+        val (w, h) = bounds
+        val rootLoc = IntArray(2)
+        binding.root.getLocationInWindow(rootLoc)
+        val left = rootLoc[0]
+        val top = rootLoc[1] + binding.topBar.bottom
+        return Rect(left, top, left + w, top + h)
     }
 
     /** Usable preview region: app top bar bottom → Android nav bar top. */
@@ -430,7 +558,7 @@ class MainActivity : AppCompatActivity() {
             val targetW = containerW
             val targetH = containerH
 
-            val lp = binding.previewView.layoutParams as ConstraintLayout.LayoutParams
+            val lp = binding.previewContainer.layoutParams as ConstraintLayout.LayoutParams
             lp.topToBottom = R.id.topBar
             lp.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
             lp.startToStart = ConstraintLayout.LayoutParams.PARENT_ID
@@ -452,8 +580,8 @@ class MainActivity : AppCompatActivity() {
                 "Preview bounds mode=${mode.name} container=${containerW}x$containerH " +
                     "viewport=${targetW}x$targetH navInset=$navigationBarInsetBottom",
             )
-            binding.previewView.layoutParams = lp
-            binding.previewView.requestLayout()
+            binding.previewContainer.layoutParams = lp
+            binding.previewContainer.requestLayout()
             binding.previewView.post {
                 if (::idlePreview.isInitialized) {
                     idlePreview.refreshTransform()
@@ -468,7 +596,7 @@ class MainActivity : AppCompatActivity() {
     private fun updatePreviewAspectButton() {
         val mode = previewAspectMode
         binding.btnPreviewAspect.text = getString(mode.labelRes)
-        val canChange = !isCaptureBusy()
+        val canChange = !isCaptureBusy() && !aspectTransitionInProgress
         binding.btnPreviewAspect.isEnabled = canChange
         binding.btnPreviewAspect.alpha = if (canChange) 1f else 0.45f
     }
@@ -636,6 +764,7 @@ class MainActivity : AppCompatActivity() {
         val first = cameraEntries.getOrNull(cameraIndex)
         if (first != null) {
             synchronized(this) { cameraStarted = true }
+            ensurePreviewVisible()
             startIdlePreviewForEntry(first)
         } else {
             setStatusText(getString(R.string.status_error, "no available camera"))
@@ -666,6 +795,11 @@ class MainActivity : AppCompatActivity() {
                 jpegSize = jpegSize,
             )
         idlePreview.configure(config)
+        binding.previewView.doOnLayout {
+            if (::idlePreview.isInitialized) {
+                idlePreview.refreshTransform()
+            }
+        }
         startPreviewFramePersonDetection()
     }
 
@@ -820,6 +954,7 @@ class MainActivity : AppCompatActivity() {
             restoreIdleAttempt = 0
             return
         }
+        ensurePreviewVisible()
         startIdlePreviewForEntry(entry)
         applyPreviewAspectMode()
         restoreIdleAttempt = 0
@@ -916,6 +1051,7 @@ class MainActivity : AppCompatActivity() {
         }
         val next = (cameraIndex + 1) % cameraEntries.size
         val entry = cameraEntries[next]
+        ensurePreviewVisible()
         startIdlePreviewForEntry(entry)
         cameraIndex = next
         setStatusText(getString(R.string.status_camera_using, entry.label))
@@ -1959,6 +2095,7 @@ class MainActivity : AppCompatActivity() {
                         if (captureResolutionTier == tier) return@setOnCheckedChangeListener
                         captureResolutionTier = tier
                         if (!isCaptureBusy() && cameraStarted) {
+                            ensurePreviewVisible()
                             cameraEntries.getOrNull(cameraIndex)?.let { startIdlePreviewForEntry(it) }
                         }
                     }
@@ -2009,6 +2146,9 @@ class MainActivity : AppCompatActivity() {
         cancelPendingCamera2Start()
         cancelCamera2PersonAutoMaxDurationCap()
         endVideoCaptureStartup()
+        if (::binding.isInitialized) {
+            ensurePreviewVisible()
+        }
         detachCamera2EmbeddedPreview()
         releaseRecordingEmbeddedSurface()
         photoPublishExecutor.shutdownNow()
@@ -2092,6 +2232,9 @@ class MainActivity : AppCompatActivity() {
 
         /** Delay before resuming idle preview after record ends. */
         private const val RESTORE_IDLE_PREVIEW_DELAY_MS = 550L
+
+        /** Safety net if Camera2 rebind never signals streaming during aspect toggle. */
+        private const val ASPECT_TRANSITION_TIMEOUT_MS = 2_500L
 
         /**
          * v4.5 Bug B fix: Hard max-duration safety cap for PERSON_AUTO Camera2 recordings.
