@@ -54,8 +54,18 @@
     <string name="settings_remote_inactive">Remote transfer is OFF. Tap the Wi\u2011Fi icon on the top right to start the file server.</string>
     <string name="settings_wifi_hint">Both devices must be on the same Wi\u2011Fi network.</string>
 
+    <string name="remote_connection_title">Download files from PC</string>
+    <string name="remote_connection_pin_label">Enter this PIN on your PC:</string>
+    <string name="remote_connection_url_label">Open in browser:</string>
+    <string name="remote_connection_ip">Phone IP: %1$s</string>
+
     <string name="settings_auto_person">Auto record when a person is in view (offline detection)</string>
     <string name="settings_auto_person_hint">Start after 2\u00A0s with a person; stop 5\u00A0s after everyone leaves.</string>
+    <string name="settings_person_sensitivity">Person detection sensitivity</string>
+    <string name="settings_sensitivity_high">High</string>
+    <string name="settings_sensitivity_medium">Medium</string>
+    <string name="settings_sensitivity_low">Low</string>
+    <string name="settings_person_sensitivity_hint">High detects partial bodies sooner; Low requires a clearer pose. Auto-record timing stays 2\u00A0s start and 5\u00A0s stop.</string>
     <string name="settings_audio_feedback">Audio feedback (shutter and voice prompts)</string>
     <string name="settings_audio_feedback_hint">When off, recording still starts and stops normally without spoken cues.</string>
     <string name="settings_capture_resolution">Photo / recording resolution</string>

@@ -31,6 +31,7 @@ import android.view.View
 import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -145,6 +146,7 @@ class MainActivity : AppCompatActivity() {
 
     private var remoteManager: RemoteTransferManager? = null
     private var remoteEnabled = false
+    private var remoteConnectionDialog: AlertDialog? = null
     private val keepAwakeWhenCharging = KeepAwakeWhenCharging(this)
     /** Pulses the yellow highlight behind [binding.btnRemote] while remote transfer is ON. */
     private var remotePulseAnimator: ValueAnimator? = null
@@ -199,6 +201,23 @@ class MainActivity : AppCompatActivity() {
             }
             if (value && cameraStarted) {
                 startPreviewFramePersonDetection()
+            }
+        }
+
+    private var personDetectionSensitivity: PersonDetectionSensitivity
+        get() =
+            PersonDetectionSensitivity.fromPref(
+                prefs().getString(PREF_PERSON_DETECTION_SENSITIVITY, null),
+            )
+        set(value) {
+            val current =
+                PersonDetectionSensitivity.fromPref(
+                    prefs().getString(PREF_PERSON_DETECTION_SENSITIVITY, null),
+                )
+            if (value == current) return
+            prefs().edit().putString(PREF_PERSON_DETECTION_SENSITIVITY, value.prefValue).apply()
+            if (personDetector != null) {
+                applyPersonDetectionSensitivity(value)
             }
         }
 
@@ -273,13 +292,9 @@ class MainActivity : AppCompatActivity() {
     private fun prefs() = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 
     private fun initPersonDetection() {
-        personDetector = PersonDetector(applicationContext)
-        previewFramePersonAnalyzer =
-            PreviewFramePersonAnalyzer(
-                personDetector = personDetector!!,
-                onPersonCount = { count -> personWatchdog?.onPersonCount(count) ?: Unit },
-                minIntervalMs = PERSON_ANALYSIS_INTERVAL_MS,
-            )
+        val sensitivity = personDetectionSensitivity
+        personDetector = createPersonDetector(sensitivity)
+        previewFramePersonAnalyzer = createPreviewFramePersonAnalyzer(personDetector!!)
         personWatchdog =
             PersonWatchdog(
                 isEnabled = { autoPersonRecordEnabled },
@@ -303,6 +318,38 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread { updatePersonPresenceStatus(count, recording) }
                 },
             )
+    }
+
+    private fun createPersonDetector(sensitivity: PersonDetectionSensitivity): PersonDetector =
+        PersonDetector(
+            applicationContext,
+            minLikelihood = sensitivity.minLikelihood,
+            minConfidentLandmarks = sensitivity.minConfidentLandmarks,
+        )
+
+    private fun createPreviewFramePersonAnalyzer(
+        detector: PersonDetector,
+    ): PreviewFramePersonAnalyzer =
+        PreviewFramePersonAnalyzer(
+            personDetector = detector,
+            onPersonCount = { count -> personWatchdog?.onPersonCount(count) ?: Unit },
+            minIntervalMs = PERSON_ANALYSIS_INTERVAL_MS,
+        )
+
+    private fun applyPersonDetectionSensitivity(sensitivity: PersonDetectionSensitivity) {
+        val shouldRun = autoPersonRecordEnabled && cameraStarted
+        stopPreviewFramePersonDetection()
+        try {
+            personDetector?.close()
+        } catch (_: Throwable) {
+            // ignore
+        }
+        personDetector = createPersonDetector(sensitivity)
+        previewFramePersonAnalyzer = createPreviewFramePersonAnalyzer(personDetector!!)
+        personWatchdog?.resetTimers()
+        if (shouldRun) {
+            startPreviewFramePersonDetection()
+        }
     }
 
     private fun updatePersonPresenceStatus(personCount: Int, recording: Boolean) {
@@ -1900,12 +1947,13 @@ class MainActivity : AppCompatActivity() {
                     remoteEnabled = true
                     updateRemoteButtonAppearance()
                     setStatusText(getString(R.string.status_remote_on, event.info.serverUrl))
-                    showSettingsDialog()
+                    showRemoteConnectionDialog(event.info)
                     scheduleReturnToListeningPrompt()
                 }
                 is RemoteTransferManager.Event.Failed -> {
                     remoteEnabled = false
                     updateRemoteButtonAppearance()
+                    dismissRemoteConnectionDialog()
                     setStatusText(
                         when (event.reason) {
                             RemoteTransferManager.REASON_NO_WIFI ->
@@ -1920,18 +1968,21 @@ class MainActivity : AppCompatActivity() {
                 is RemoteTransferManager.Event.Stopped -> {
                     remoteEnabled = false
                     updateRemoteButtonAppearance()
+                    dismissRemoteConnectionDialog()
                     setStatusTextRes(R.string.status_remote_off)
                     scheduleReturnToListeningPrompt()
                 }
                 is RemoteTransferManager.Event.IdleTimeout -> {
                     remoteEnabled = false
                     updateRemoteButtonAppearance()
+                    dismissRemoteConnectionDialog()
                     setStatusTextRes(R.string.status_remote_idle)
                     scheduleReturnToListeningPrompt()
                 }
                 is RemoteTransferManager.Event.AuthLockout -> {
                     remoteEnabled = false
                     updateRemoteButtonAppearance()
+                    dismissRemoteConnectionDialog()
                     setStatusTextRes(R.string.status_remote_lockout)
                     scheduleReturnToListeningPrompt()
                 }
@@ -1983,6 +2034,7 @@ class MainActivity : AppCompatActivity() {
         remoteManager?.stop()
         remoteEnabled = false
         updateRemoteButtonAppearance()
+        dismissRemoteConnectionDialog()
         setStatusTextRes(R.string.status_remote_off)
         scheduleReturnToListeningPrompt()
     }
@@ -2022,6 +2074,58 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---- Remote connection dialog -------------------------------------------------------------
+
+    private fun showRemoteConnectionDialog(info: RemoteTransferManager.Info) {
+        dismissRemoteConnectionDialog()
+        val density = resources.displayMetrics.density
+        val pad = (density * 20).toInt()
+        val gap = (density * 8).toInt()
+        val ll =
+            android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding(pad, pad, pad, pad)
+            }
+        fun addLine(
+            text: CharSequence,
+            textSizeSp: Float = 14f,
+            bold: Boolean = false,
+            centered: Boolean = false,
+        ) {
+            val tv =
+                TextView(this).apply {
+                    this.text = text
+                    textSize = textSizeSp
+                    if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    gravity = if (centered) android.view.Gravity.CENTER_HORIZONTAL else android.view.Gravity.START
+                    setPadding(0, 0, 0, gap)
+                    setTextIsSelectable(true)
+                }
+            ll.addView(tv)
+        }
+
+        addLine(getString(R.string.remote_connection_pin_label), textSizeSp = 14f)
+        addLine(info.pin, textSizeSp = 32f, bold = true, centered = true)
+        addLine(getString(R.string.remote_connection_url_label), textSizeSp = 14f)
+        addLine(info.serverUrl, textSizeSp = 16f)
+        addLine(getString(R.string.remote_connection_ip, info.ipAddress))
+        addLine(getString(R.string.settings_wifi_hint))
+        addLine(getString(R.string.settings_idle_note))
+
+        remoteConnectionDialog =
+            AlertDialog.Builder(this)
+                .setTitle(R.string.remote_connection_title)
+                .setView(ll)
+                .setPositiveButton(R.string.settings_close, null)
+                .setOnDismissListener { remoteConnectionDialog = null }
+                .show()
+    }
+
+    private fun dismissRemoteConnectionDialog() {
+        remoteConnectionDialog?.dismiss()
+        remoteConnectionDialog = null
+    }
+
     // ---- Settings dialog ----------------------------------------------------------------------
 
     private fun showSettingsDialog() {
@@ -2059,6 +2163,30 @@ class MainActivity : AppCompatActivity() {
             }
         ll.addView(autoPersonRow)
         addLine(getString(R.string.settings_auto_person_hint))
+
+        addLine(getString(R.string.settings_person_sensitivity), big = true)
+        val sensitivityGroup =
+            android.widget.RadioGroup(this).apply {
+                orientation = android.widget.RadioGroup.VERTICAL
+            }
+        val currentSensitivity = personDetectionSensitivity
+        for (sensitivity in PersonDetectionSensitivity.entries) {
+            val rb =
+                android.widget.RadioButton(this).apply {
+                    id = View.generateViewId()
+                    text = getString(sensitivity.labelRes)
+                    isChecked = sensitivity == currentSensitivity
+                    isEnabled = !isCaptureBusy()
+                    setOnCheckedChangeListener { _, checked ->
+                        if (!checked) return@setOnCheckedChangeListener
+                        if (personDetectionSensitivity == sensitivity) return@setOnCheckedChangeListener
+                        personDetectionSensitivity = sensitivity
+                    }
+                }
+            sensitivityGroup.addView(rb)
+        }
+        ll.addView(sensitivityGroup)
+        addLine(getString(R.string.settings_person_sensitivity_hint))
 
         val audioFeedbackRow =
             CheckBox(this).apply {
@@ -2115,9 +2243,20 @@ class MainActivity : AppCompatActivity() {
             addLine(getString(R.string.settings_wifi_hint))
         }
 
+        val scrollView =
+            ScrollView(this).apply {
+                isVerticalScrollBarEnabled = true
+                addView(ll)
+                layoutParams =
+                    android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        (resources.displayMetrics.heightPixels * 0.75).toInt(),
+                    )
+            }
+
         AlertDialog.Builder(this)
             .setTitle(R.string.settings_title)
-            .setView(ll)
+            .setView(scrollView)
             .setPositiveButton(R.string.settings_close, null)
             .show()
     }
@@ -2171,6 +2310,7 @@ class MainActivity : AppCompatActivity() {
         }
         remotePulseAnimator?.cancel()
         remotePulseAnimator = null
+        dismissRemoteConnectionDialog()
         try {
             remoteManager?.stop()
         } catch (_: Throwable) {
@@ -2195,6 +2335,7 @@ class MainActivity : AppCompatActivity() {
         private const val TAG = "VoiceCamera"
         private const val PREFS_NAME = "voicecamera_prefs"
         private const val PREF_AUTO_PERSON_RECORD = "auto_person_record"
+        private const val PREF_PERSON_DETECTION_SENSITIVITY = "person_detection_sensitivity"
         private const val PREF_AUDIO_FEEDBACK = "audio_feedback"
         private const val PREF_CAPTURE_RESOLUTION = "capture_resolution"
         private const val PREF_PREVIEW_ASPECT = "preview_aspect"

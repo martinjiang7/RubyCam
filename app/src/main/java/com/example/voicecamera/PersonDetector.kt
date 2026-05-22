@@ -12,7 +12,11 @@ import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
  * The current ML Kit API returns one dominant [Pose] per frame; that counts as one person.
  * Model is bundled in the APK ([com.google.mlkit.vision.DEPENDENCIES] = pose).
  */
-class PersonDetector(context: Context) {
+class PersonDetector(
+    @Suppress("UNUSED_PARAMETER") context: Context,
+    private val minLikelihood: Float = PersonDetectionSensitivity.HIGH.minLikelihood,
+    private val minConfidentLandmarks: Int = PersonDetectionSensitivity.HIGH.minConfidentLandmarks,
+) {
     private val detector: PoseDetector =
         PoseDetection.getClient(
             PoseDetectorOptions.Builder()
@@ -34,16 +38,11 @@ class PersonDetector(context: Context) {
         detector.close()
     }
 
-  companion object {
-        /** At least this many landmarks must be confident to treat the frame as “person present”. */
-        private const val MIN_CONFIDENT_LANDMARKS = 3
-        private const val MIN_LIKELIHOOD = 0.5f
-
-        fun countPersons(pose: Pose?): Int {
-            if (pose == null) return 0
-            val confident =
-                pose.allPoseLandmarks.count { it.inFrameLikelihood >= MIN_LIKELIHOOD }
-            return if (confident >= MIN_CONFIDENT_LANDMARKS) 1 else 0
-        }
+    /** At least [minConfidentLandmarks] landmarks must meet [minLikelihood] to count as present. */
+    fun countPersons(pose: Pose?): Int {
+        if (pose == null) return 0
+        val confident =
+            pose.allPoseLandmarks.count { it.inFrameLikelihood >= minLikelihood }
+        return if (confident >= minConfidentLandmarks) 1 else 0
     }
 }

@@ -1,5 +1,5 @@
 VoiceCamera — Project Summary
-Last updated: 2026-05-20 (version 5.0.0, versionCode 27)
+Last updated: 2026-05-21 (version 5.1.0, versionCode 28)
 
 ================================================================================
 What you wanted
@@ -9,7 +9,7 @@ with no internet connection required, that saves photos and videos to the same
 gallery folder as the built-in camera (DCIM/VoiceCamera).
 
 ================================================================================
-What the app does today (v5.0)
+What the app does today (v5.1)
 ================================================================================
 
 1. Hands-free voice control (offline, Mandarin)
@@ -36,20 +36,24 @@ What the app does today (v5.0)
 
 4. Pure Camera2 preview and video (no CameraX at runtime)
    - **Idle preview:** Camera2PreviewController streams to a full-viewport TextureView
-     between the app top bar and the Android navigation bar. Transform uses
-     Camera2TextureViewTransform (FIT_CENTER, display rotation only).
+     inside previewContainer (FrameLayout) between the app top bar and the Android
+     navigation bar. Transform uses Camera2TextureViewTransform (FIT_CENTER, display
+     rotation only). Transform retries after layout so idle preview is not black.
    - **Preview aspect toggle (16:9 ↔ 4:3):** Top-bar button switches HAL preview
-     stream aspect only; the TextureView always fills the container. A snapshot blur
-     overlay masks the Camera2 rebind so the transition shows original → blur → new aspect.
-     Idle buffers are typically 1920×1080 (16:9) or 1280×960 (4:3) on back camera.
+     stream aspect only; the TextureView always fills the container. A programmatic
+     snapshot blur overlay masks the Camera2 rebind (original → blur → live new aspect);
+     overlay fades only after the first composited preview frame.
+   - Idle buffers are typically 1920×1080 (16:9) or 1280×960 (4:3) on back camera.
    - **Recording:** Camera2VideoRecorder + MediaRecorder (video-only in MP4).
      External mic audio is muxed via VideoPcmAacMuxer. Manual and person-auto
      both use the same Camera2 record path (record + embedded TextureView preview;
      no parallel YUV analysis stream).
    - **Aspect-matched recording:** Encoded resolution follows the preview aspect
      toggle — 16:9 picks max UHD 16:9 (e.g. 3840×2160 back); 4:3 picks max 4:3
-     (e.g. 4032×3024 back). Front and back use the same resolution tier for encode.
-     Recorded framing matches idle preview (same sensor crop; FIT_CENTER is display-only).
+     (e.g. 4032×3024 back). Front and back share the same resolution tier logic
+     (no separate front video cap).
+   - **Capture resolution setting:** Settings → Highest / UHD / FHD / SD for JPEG
+     and MediaRecorder with HAL fallback when a tier is unavailable.
    - **Embedded record preview:** Optional low-res TextureView surface (≤720p,
      aspect-matched to encode size) so live preview continues during record.
      Configure-fail retries drop embedded preview only, then record-only if needed.
@@ -68,6 +72,9 @@ What the app does today (v5.0)
      failures and camera lifecycle races
    - Settings toggle: “Auto record when a person is in view” (default ON);
      stored in SharedPreferences (PREF_AUTO_PERSON_RECORD)
+   - **Sensitivity preset (Settings):** High / Medium / Low — adjusts ML Kit
+     landmark confidence and count thresholds only; auto-record timing stays
+     2 s start / 5 s stop (PersonDetectionSensitivity.kt, default High)
    - Rules: person visible continuously for 2 s → auto-start video (same
      voice_start_video clip + capture flow as manual start); while recording,
      no person for 5 s → auto-stop (person-auto sessions only)
@@ -87,14 +94,17 @@ What the app does today (v5.0)
      foreground AND external power is connected
 
 8. Custom top bar
-   - Left: Settings (remote URL, PIN, auto person toggle, audio feedback)
+   - Left: Settings (scrollable dialog: remote status, auto person, sensitivity,
+     audio feedback, capture resolution)
    - Center: app title
    - Right: preview aspect (16:9 / 4:3) + camera switch + remote transfer
    - Bar is green when idle, red while recording
    - Aspect toggle and camera switch blocked while recording or video-start pending
 
 9. Remote file transfer over LAN
-   - Embedded HTTP server on port 8080 serves DCIM/VoiceCamera
+   - Tap Wi‑Fi icon → starts embedded HTTP server on port 8080 (DCIM/VoiceCamera)
+   - **Connection dialog** shows session PIN, browser URL, phone IP (not full Settings)
+   - Settings gear still shows full settings including remote URL/PIN when server ON
    - VoiceCameraMedia.kt — MediaStore + filesystem listing
    - VCEN v1 streaming encryption for browser downloads
    - Auto-stops after idle timeout; PIN lockout after failed attempts
@@ -117,8 +127,16 @@ v5.0.0 (2026-05-20): versionCode 27 — **major Camera2 migration complete:**
   - Person detection via PreviewFramePersonAnalyzer (TextureView getBitmap)
     for idle and in-recording; no parallel YUV analysis stream on record session
 
+v5.1.0 (2026-05-21): versionCode 28 —
+  - Photo/recording resolution tier (Highest / UHD / FHD / SD)
+  - Front camera uses same video tier logic as back (front cap removed)
+  - Black idle preview fix: transform retry after layout; aspect blur overlay
+  - Remote transfer: dedicated PIN/connection dialog on Wi‑Fi start
+  - Person detection sensitivity: High / Medium / Low in Settings
+  - Scrollable Settings dialog
+
 Frozen backups: /home/ai/VoiceCamera-backups/
-  VoiceCamera-5.0.0-20260520/  (this release)
+  VoiceCamera-5.0.0-20260520/
   VoiceCamera-4.7.7-20260517/
   VoiceCamera-v1 … v3 (20260515)
 
@@ -139,19 +157,23 @@ Speaker feedback (optional, settings):
 Key technical files
 ================================================================================
 MainActivity.kt                 — UI, Camera2 idle/record dispatch, aspect toggle,
-                                  PreviewFramePersonAnalyzer lifecycle, Vosk, remote
+                                  PreviewFramePersonAnalyzer lifecycle, Vosk, remote,
+                                  settings (scrollable), connection dialog
 Camera2PreviewController.kt     — Idle Camera2 preview + JPEG still capture
 Camera2VideoRecorder.kt         — MediaRecorder record + embedded preview surface
 Camera2TextureViewTransform.kt — TextureView FIT_CENTER + display rotation
+PreviewAspectTransition.kt      — Aspect-toggle snapshot blur overlay
 PreviewFramePersonAnalyzer.kt   — TextureView sampling → ML Kit pose (idle + record)
+PersonDetectionSensitivity.kt   — High / Medium / Low detection thresholds
 RecordSessionController.kt      — Camera2 record path (single path for all modes)
-PersonDetector.kt               — ML Kit pose → person count
+PersonDetector.kt               — ML Kit pose → person count (configurable thresholds)
 PersonWatchdog.kt               — 2 s / 5 s auto start/stop timers
+CaptureResolutionResolver.kt    — JPEG/video size tier selection
 VoskVoiceHelper.kt              — Offline Mandarin commands + shared mic during video
 VideoPcmAacMuxer.kt             — Video + AAC mux to MediaStore or cache
 RemoteTransferManager.kt        — LAN HTTP server, PIN, ZIP download
-activity_main.xml               — TextureView preview, top bar, status
-app/build.gradle.kts            — version 5.0.0; prepareVoskModel; release signing
+activity_main.xml               — previewContainer + TextureView, top bar, status
+app/build.gradle.kts            — version 5.1.0; prepareVoskModel; release signing
 
 Permissions: CAMERA, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, INTERNET,
 ACCESS_WIFI_STATE, WRITE_EXTERNAL_STORAGE (maxSdk 28)
@@ -160,6 +182,5 @@ Primary test device: Samsung S9 (SM-G960U1) Android 10
 
 Debug APK:   app/build/outputs/apk/debug/app-debug.apk
 Release APK: app/build/outputs/apk/release/app-release.apk
-             (also copied as VoiceCamera-5.0.0-release.apk in backup folder)
 
 Signing: keystore.properties + keystore/voicecamera-release.jks
