@@ -1,5 +1,5 @@
 VoiceCamera — Project Summary
-Last updated: 2026-05-22 (version 5.2.0, versionCode 29)
+Last updated: 2026-05-22 (version 6.0.0, versionCode 30)
 
 ================================================================================
 What you wanted
@@ -9,7 +9,7 @@ with no internet connection required, that saves photos and videos to the same
 gallery folder as the built-in camera (DCIM/VoiceCamera).
 
 ================================================================================
-What the app does today (v5.2)
+What the app does today (v6.0)
 ================================================================================
 
 1. Hands-free voice control (offline, Mandarin)
@@ -101,9 +101,11 @@ What the app does today (v5.2)
    - Bar is green when idle, red while recording
    - Aspect toggle and camera switch blocked while recording or video-start pending
 
-9. Remote file transfer over LAN
-   - Tap Wi‑Fi icon → starts embedded HTTP server on port 8080 (DCIM/VoiceCamera)
-   - **Connection dialog** shows session PIN, browser URL, phone IP (not full Settings)
+9. Remote file transfer over LAN (HTTPS)
+   - Tap Wi‑Fi icon → starts embedded **HTTPS** server on port **8443** (DCIM/VoiceCamera)
+   - Self-signed TLS cert for stable mDNS hostname `voicecamera-xxxx.local` (IP changes OK)
+   - **Connection dialog** shows `https://hostname:8443/` plus IP fallback URL with port
+   - JmDNS + NsdManager advertise `_https._tcp` on the LAN
    - Settings gear still shows full settings including remote URL/PIN when server ON
    - VoiceCameraMedia.kt — MediaStore + filesystem listing
    - VCEN v1 streaming encryption for browser downloads
@@ -127,9 +129,13 @@ v5.0.0 (2026-05-20): versionCode 27 — **major Camera2 migration complete:**
   - Person detection via PreviewFramePersonAnalyzer (TextureView getBitmap)
     for idle and in-recording; no parallel YUV analysis stream on record session
 
-v5.2.0 (2026-05-22): versionCode 29 — release tag; same feature set as 5.1.0
-  (remote connection dialog, person detection sensitivity, scrollable Settings,
-  black idle preview fix, resolution tiers, aspect blur transition)
+v6.0.0 (2026-05-22): versionCode 30 —
+  - LAN remote transfer upgraded to HTTPS on port 8443
+  - Self-signed cert + mDNS hostname (voicecamera-xxxx.local)
+  - Connection dialog UX for https://hostname:8443/ and IP fallback
+
+v5.2.0 (2026-05-22): versionCode 29 — release tag; remote connection dialog,
+  person detection sensitivity, scrollable Settings, black idle preview fix
 
 v5.1.0 (2026-05-21): versionCode 28 —
   - Photo/recording resolution tier (Highest / UHD / FHD / SD)
@@ -177,7 +183,7 @@ VoskVoiceHelper.kt              — Offline Mandarin commands + shared mic durin
 VideoPcmAacMuxer.kt             — Video + AAC mux to MediaStore or cache
 RemoteTransferManager.kt        — LAN HTTP server, PIN, ZIP download
 activity_main.xml               — previewContainer + TextureView, top bar, status
-app/build.gradle.kts            — version 5.2.0; prepareVoskModel; release signing
+app/build.gradle.kts            — version 6.0.0; prepareVoskModel; release signing
 
 Permissions: CAMERA, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, INTERNET,
 ACCESS_WIFI_STATE, WRITE_EXTERNAL_STORAGE (maxSdk 28)

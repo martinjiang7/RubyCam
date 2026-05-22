@@ -2108,7 +2108,11 @@ class MainActivity : AppCompatActivity() {
         addLine(info.pin, textSizeSp = 32f, bold = true, centered = true)
         addLine(getString(R.string.remote_connection_url_label), textSizeSp = 14f)
         addLine(info.serverUrl, textSizeSp = 16f)
-        addLine(getString(R.string.remote_connection_ip, info.ipAddress))
+        addLine(getString(R.string.remote_connection_hostname, info.hostname))
+        addLine(getString(R.string.remote_connection_ip_url_label), textSizeSp = 14f)
+        addLine(LanTransferHost.httpsUrlForIp(info.ipAddress), textSizeSp = 16f)
+        addLine(getString(R.string.remote_connection_https_required))
+        addLine(getString(R.string.remote_connection_https_trust))
         addLine(getString(R.string.settings_wifi_hint))
         addLine(getString(R.string.settings_idle_note))
 

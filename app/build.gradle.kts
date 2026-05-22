@@ -59,8 +59,8 @@ android {
         applicationId = "com.example.voicecamera"
         minSdk = 26
         targetSdk = 35
-        versionCode = 29
-        versionName = "5.2.0"
+        versionCode = 30
+        versionName = "6.0.0"
     }
 
     signingConfigs {
@@ -119,6 +119,11 @@ dependencies {
 
     // Offline person detection (pose model bundled via AndroidManifest meta-data).
     implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
+
+    // LAN HTTPS remote transfer (self-signed cert + mDNS hostname).
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
+    implementation("org.jmdns:jmdns:3.5.9")
 
     testImplementation("junit:junit:4.13.2")
 }

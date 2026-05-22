@@ -33,9 +33,10 @@ import kotlin.random.Random
 /**
  * "LAN mode" remote transfer with a per-session 4-digit PIN.
  *
- * The phone is expected to be joined to a Wi-Fi network; on [start] we launch an embedded HTTP
- * server bound to [port]. The URL is always `http://<ip>:<port>/` (bookmark-friendly); clients
- * enter the session PIN on a web login page. If no request hits the server for [idleTimeoutMs]
+ * The phone is expected to be joined to a Wi-Fi network; on [start] we launch an embedded HTTPS
+ * server bound to [port] with a self-signed cert for a stable `.local` hostname (mDNS).
+ * The URL is `https://<hostname>:<port>/` (bookmark-friendly); clients enter the session PIN
+ * on a web login page. If no request hits the server for [idleTimeoutMs] the server auto-stops
  * the server auto-stops and an [Event.IdleTimeout] is emitted.
  *
  * On Android 9 and below the app may turn the Wi-Fi radio on for the session and off again on
@@ -44,10 +45,15 @@ import kotlin.random.Random
 class RemoteTransferManager(
     private val context: Context,
     private val rootDir: File,
-    private val port: Int = 8080,
+    private val port: Int = LanTransferHost.HTTPS_PORT,
     private val idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS,
 ) {
-    data class Info(val serverUrl: String, val ipAddress: String, val pin: String)
+    data class Info(
+        val serverUrl: String,
+        val ipAddress: String,
+        val hostname: String,
+        val pin: String,
+    )
 
     sealed interface Event {
         data class Started(val info: Info) : Event
@@ -65,6 +71,7 @@ class RemoteTransferManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val state: AtomicReference<Info?> = AtomicReference(null)
     private var server: FileHttpServer? = null
+    private var mdnsAdvertiser: LanMdnsAdvertiser? = null
     private var idleScheduler: ScheduledExecutorService? = null
     private var currentListener: ((Event) -> Unit)? = null
     /** Preserved when the server stops so Settings can still show the last session's tally. */
@@ -99,32 +106,49 @@ class RemoteTransferManager(
             return
         }
         val pin = generatePin()
+        val hostname = LanTransferHost.hostname(context.applicationContext)
         lastSessionFailedAuthAttempts = 0
         try {
-            server = FileHttpServer(
-                context = context.applicationContext,
-                port = port,
-                rootDir = rootDir,
-                pin = pin,
-                onFilesDelivered = { delivered ->
-                    val cb = currentListener ?: return@FileHttpServer
-                    mainHandler.post { cb(Event.FilesDelivered(delivered)) }
-                },
-                onAuthLockout = {
-                    mainHandler.post { stopInternal(emitListener = Event.AuthLockout) }
-                },
-            ).also { it.start() }
+            val sslSocket = LanTlsCertificate.openServerSocket(context.applicationContext, hostname, port)
+            server =
+                FileHttpServer(
+                    context = context.applicationContext,
+                    rootDir = rootDir,
+                    pin = pin,
+                    hostname = hostname,
+                    onFilesDelivered = { delivered ->
+                        val cb = currentListener ?: return@FileHttpServer
+                        mainHandler.post { cb(Event.FilesDelivered(delivered)) }
+                    },
+                    onAuthLockout = {
+                        mainHandler.post { stopInternal(emitListener = Event.AuthLockout) }
+                    },
+                ).also { it.start(sslSocket) }
+            val bindAddr = LanTlsCertificate.bindAddress(context.applicationContext, ip)
+            mdnsAdvertiser =
+                LanMdnsAdvertiser(context.applicationContext).also {
+                    it.start(hostname, port, bindAddr)
+                }
         } catch (e: Throwable) {
-            Log.e(TAG, "HTTP server start failed", e)
+            Log.e(TAG, "HTTPS server start failed", e)
+            try {
+                server?.stop()
+            } catch (_: Throwable) {
+            }
+            server = null
+            mdnsAdvertiser?.stop()
+            mdnsAdvertiser = null
             restoreWifiRadioIfNeeded()
             listener(Event.Failed("server error: ${e.message}"))
             return
         }
-        val info = Info(
-            serverUrl = "http://$ip:$port/",
-            ipAddress = ip,
-            pin = pin,
-        )
+        val info =
+            Info(
+                serverUrl = LanTransferHost.httpsUrl(hostname, port),
+                ipAddress = ip,
+                hostname = hostname,
+                pin = pin,
+            )
         state.set(info)
         currentListener = listener
         startIdleWatcher()
@@ -304,6 +328,11 @@ class RemoteTransferManager(
         lastSessionFailedAuthAttempts = server?.totalFailedAuthAttempts ?: lastSessionFailedAuthAttempts
         try { server?.stop() } catch (_: Throwable) { /* ignore */ }
         server = null
+        try {
+            mdnsAdvertiser?.stop()
+        } catch (_: Throwable) {
+        }
+        mdnsAdvertiser = null
         state.set(null)
         restoreWifiRadioIfNeeded()
         if (emitListener != null) {
@@ -376,7 +405,7 @@ class RemoteTransferManager(
 }
 
 /**
- * Tiny single-threaded-accept / pool-handle HTTP/1.1 server with a fixed bookmarkable URL.
+ * Tiny single-threaded-accept / pool-handle HTTP/1.1 over TLS with a fixed bookmarkable URL.
  *
  * Endpoints:
  *  - `GET /`                    → login popup (or file list if session cookie is valid)
@@ -390,9 +419,9 @@ class RemoteTransferManager(
  */
 class FileHttpServer(
     private val context: Context,
-    private val port: Int,
     private val rootDir: File,
     private val pin: String,
+    private val hostname: String,
     private val onFilesDelivered: ((List<RemoteMediaFile>) -> Unit)? = null,
     private val onAuthLockout: (() -> Unit)? = null,
     private val maxAuthFailures: Int = DEFAULT_MAX_AUTH_FAILURES,
@@ -426,13 +455,13 @@ class FileHttpServer(
     @Volatile var lastActivityMs: Long = System.currentTimeMillis()
         private set
 
-    fun start() {
+    fun start(sslServerSocket: ServerSocket) {
         if (running) return
-        val ss = ServerSocket(port)
-        serverSocket = ss
+        serverSocket = sslServerSocket
         running = true
         lastActivityMs = System.currentTimeMillis()
         acceptThread = Thread({
+            val ss = serverSocket ?: return@Thread
             while (running && !ss.isClosed) {
                 try {
                     val client = ss.accept()
@@ -441,7 +470,7 @@ class FileHttpServer(
                     // socket closed → exit loop
                 }
             }
-        }, "vc-http-accept").also { it.start() }
+        }, "vc-https-accept").also { it.start() }
     }
 
     fun stop() {
@@ -606,14 +635,15 @@ class FileHttpServer(
             <div class='backdrop'>
             <div class='dialog' role='dialog' aria-modal='true' aria-labelledby='title'>
             <h1 id='title'>VoiceCamera</h1>
-            <p>Enter the 4-digit PIN shown on the phone (Settings or status bar).</p>
+            <p>Enter the 4-digit PIN shown on the phone.</p>
+            <p class='hint'>Use the <strong>https://</strong> hostname URL from the phone (not the IP). On first visit your browser will warn about the self-signed certificate — accept once and bookmark the hostname; it stays valid when the phone&apos;s IP changes.</p>
             <form method='POST' action='/auth' autocomplete='off'>
             <label for='pin'>PIN</label>
             <input id='pin' name='pin' type='password' inputmode='numeric' pattern='[0-9]{4}' maxlength='4' minlength='4' required autofocus placeholder='••••'>
             <button type='submit'>Connect</button>
             </form>
             $errBlock
-            <p class='hint'>Bookmark this page — the address stays the same each time.</p>
+            <p class='hint'>Bookmark this page — the hostname address stays the same each time.</p>
             </div></div>
             <script>
             document.getElementById('pin').addEventListener('input',function(e){
@@ -651,8 +681,8 @@ class FileHttpServer(
     }
 
     /**
-     * Serves in-browser PBKDF2 + AES-GCM for VCEN decrypt. Required on LAN HTTP: [crypto.subtle] is only
-     * available in a [secure context] (HTTPS or localhost), not on http://192.168.x.x:8080/.
+     * Serves in-browser PBKDF2 + AES-GCM for VCEN decrypt. On HTTPS LAN the browser may use
+     * [crypto.subtle]; [vcen-crypto.js] remains for compatibility.
      */
     private fun serveVcenCryptoJs(client: Socket) {
         try {
@@ -704,7 +734,7 @@ class FileHttpServer(
             append(",iterations:")
             append(StreamingFileCipher.PBKDF2_ITERATIONS)
             append("};</script>")
-            // crypto.subtle needs HTTPS/localhost; LAN bookmark is http://phone-ip:8080/
+            // HTTPS secure context; vcen-crypto.js still bundled for broad browser support
             append("<script src='/static/vcen-crypto.js'></script>")
             append(browserDecryptScript())
             append("</head><body>")
