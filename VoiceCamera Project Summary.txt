@@ -1,5 +1,5 @@
 VoiceCamera — Project Summary
-Last updated: 2026-05-21 (version 5.1.0, versionCode 28)
+Last updated: 2026-05-22 (version 5.2.0, versionCode 29)
 
 ================================================================================
 What you wanted
@@ -9,7 +9,7 @@ with no internet connection required, that saves photos and videos to the same
 gallery folder as the built-in camera (DCIM/VoiceCamera).
 
 ================================================================================
-What the app does today (v5.1)
+What the app does today (v5.2)
 ================================================================================
 
 1. Hands-free voice control (offline, Mandarin)
@@ -127,6 +127,10 @@ v5.0.0 (2026-05-20): versionCode 27 — **major Camera2 migration complete:**
   - Person detection via PreviewFramePersonAnalyzer (TextureView getBitmap)
     for idle and in-recording; no parallel YUV analysis stream on record session
 
+v5.2.0 (2026-05-22): versionCode 29 — release tag; same feature set as 5.1.0
+  (remote connection dialog, person detection sensitivity, scrollable Settings,
+  black idle preview fix, resolution tiers, aspect blur transition)
+
 v5.1.0 (2026-05-21): versionCode 28 —
   - Photo/recording resolution tier (Highest / UHD / FHD / SD)
   - Front camera uses same video tier logic as back (front cap removed)
@@ -173,7 +177,7 @@ VoskVoiceHelper.kt              — Offline Mandarin commands + shared mic durin
 VideoPcmAacMuxer.kt             — Video + AAC mux to MediaStore or cache
 RemoteTransferManager.kt        — LAN HTTP server, PIN, ZIP download
 activity_main.xml               — previewContainer + TextureView, top bar, status
-app/build.gradle.kts            — version 5.1.0; prepareVoskModel; release signing
+app/build.gradle.kts            — version 5.2.0; prepareVoskModel; release signing
 
 Permissions: CAMERA, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, INTERNET,
 ACCESS_WIFI_STATE, WRITE_EXTERNAL_STORAGE (maxSdk 28)
