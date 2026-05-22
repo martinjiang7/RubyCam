@@ -16,8 +16,6 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.net.URLEncoder
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.CountDownLatch
@@ -26,8 +24,6 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 import kotlin.random.Random
 
 /**
@@ -413,7 +409,8 @@ class RemoteTransferManager(
  *  - `GET /crypto-params`       → session salt + KDF params (requires session)
  *  - `GET /static/vcen-crypto.js` → pure-JS decrypt (works on HTTP LAN; no crypto.subtle)
  *  - `GET /file/{name}`         → VCEN-encrypted stream (requires session)
- *  - `GET /download-all`        → encrypted ZIP stream; on success calls [onFilesDelivered]
+ *  - `GET /download-all`        → cached encrypted ZIP (`Accept-Ranges`, resume)
+ *  - `POST /download-all/complete` → client finished save; remove source files
  *
  * Wrong PINs on `POST /auth` count toward lockout. Not hardened for hostile networks.
  */
@@ -440,6 +437,11 @@ class FileHttpServer(
     private val lockoutFired = java.util.concurrent.atomic.AtomicBoolean(false)
     /** Active browser sessions: token → per-session KDF salt (16 bytes). */
     private val sessions = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+    private val downloadAllCache =
+        TransferDownloadAllCache(
+            context.applicationContext,
+            File(context.cacheDir, "remote_download_all"),
+        )
 
     /** Total number of wrong-PIN requests this server has ever seen. Surfaced in Settings. */
     val totalFailedAuthAttempts: Int get() = totalAuthFailures.get()
@@ -476,6 +478,7 @@ class FileHttpServer(
     fun stop() {
         running = false
         sessions.clear()
+        downloadAllCache.clear()
         try { serverSocket?.close() } catch (_: Throwable) { /* ignore */ }
         serverSocket = null
         workers.shutdownNow()
@@ -525,7 +528,9 @@ class FileHttpServer(
 
         when {
             req.method == "POST" && req.path == "/auth" -> handleAuth(client, req)
-            req.method != "GET" -> {
+            req.method == "POST" && req.path == "/download-all/complete" && authed ->
+                handleDownloadAllComplete(client)
+            req.method != "GET" && req.method != "HEAD" -> {
                 respond(client, 405, "Method Not Allowed", "text/plain; charset=utf-8", "Method not allowed".toByteArray())
             }
             req.path == "/" || req.path.isEmpty() || req.path == "/index.html" -> {
@@ -535,7 +540,9 @@ class FileHttpServer(
             req.path == "/crypto-params" -> serveCryptoParams(client, sessionSalt!!)
             req.path == "/static/vcen-crypto.js" -> serveVcenCryptoJs(client)
             req.path.startsWith("/file/") -> serveFile(client, req.path.removePrefix("/file/"), sessionSalt!!)
-            req.path == "/download-all" -> serveZipAndConsume(client, sessionSalt!!)
+            req.path == "/download-all" && req.method == "HEAD" ->
+                serveDownloadAll(client, req, sessionSalt!!, headOnly = true)
+            req.path == "/download-all" -> serveDownloadAll(client, req, sessionSalt!!, headOnly = false)
             else -> respond(client, 404, "Not Found", "text/plain; charset=utf-8", "Not found".toByteArray())
         }
     }
@@ -739,7 +746,8 @@ class FileHttpServer(
             append(browserDecryptScript())
             append("</head><body>")
             append("<h2>VoiceCamera \u2014 ").append(files.size).append(" file(s)</h2>")
-            append("<p class='enc-note'>Downloads are encrypted (PIN). Your browser decrypts locally before saving.</p>")
+            append("<p class='enc-note'>Downloads are encrypted (PIN). Your browser decrypts locally before saving. ")
+            append("Download-all can resume if interrupted (same remote session).</p>")
             append("<p id='vc-dl-status' class='dl-status' aria-live='polite'></p>")
             append("<div id='vc-dl-progress' class='dl-progress' aria-hidden='true'>")
             append("<div class='dl-progress-track'>")
@@ -856,65 +864,131 @@ class FileHttpServer(
     }
 
     /**
-     * Streams a ZIP of every file in [rootDir]. Only when the ZIP is fully flushed to the socket
-     * (no IOException raised) do we fire [onFilesDelivered] — partial / aborted transfers leave
-     * the files in place.
+     * Serves cached encrypted ZIP with `Accept-Ranges`. Source files are removed only after
+     * [handleDownloadAllComplete] (client confirms full save).
      */
-    private fun serveZipAndConsume(client: Socket, salt: ByteArray) {
+    private fun serveDownloadAll(
+        client: Socket,
+        req: HttpRequest,
+        salt: ByteArray,
+        headOnly: Boolean,
+    ) {
         val files = listMedia().sortedBy { it.displayName }
         if (files.isEmpty()) {
-            respond(client, 200, "OK", "text/plain; charset=utf-8", "No files to download.".toByteArray())
+            if (headOnly) {
+                respondHeaders(client, 200, "OK", 0, emptyMap())
+            } else {
+                respond(client, 200, "OK", "text/plain; charset=utf-8", "No files to download.".toByteArray())
+            }
             return
         }
-        val zipName = "VoiceCamera-" +
-            SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) +
-            ".zip"
-        var completed = false
         val pinChars = pin.toCharArray()
+        val cache =
+            try {
+                downloadAllCache.getOrBuild(files, pinChars, salt)
+            } finally {
+                pinChars.fill('\u0000')
+            }
+        if (cache == null) {
+            respond(client, 500, "Internal Server Error", "text/plain; charset=utf-8", "Could not prepare download.".toByteArray())
+            return
+        }
+        val total = cache.totalBytes
+        val range = parseHttpByteRange(req.headers["range"], total)
+        val (status, statusMsg, bodyStart, bodyEnd) =
+            if (range == null) {
+                ResponseRange(200, "OK", 0L, total - 1)
+            } else {
+                ResponseRange(206, "Partial Content", range.start, range.endInclusive)
+            }
+        val bodyLen = bodyEnd - bodyStart + 1
+        val extraHeaders = linkedMapOf<String, String>(
+            "Content-Type" to ENCRYPTED_MEDIA_TYPE,
+            "Accept-Ranges" to "bytes",
+            "Content-Disposition" to "attachment; filename=\"${cache.zipDisplayName.replace("\"", "")}\"",
+            "X-VoiceCamera-Encrypted" to "1",
+            "X-VoiceCamera-Plain-Filename" to cache.zipDisplayName,
+            "X-VoiceCamera-Resume" to "1",
+        )
+        if (status == 206) {
+            extraHeaders["Content-Range"] = "bytes $bodyStart-$bodyEnd/$total"
+        }
+        if (headOnly) {
+            respondHeaders(client, status, statusMsg, bodyLen, extraHeaders)
+            return
+        }
         try {
             client.soTimeout = 0
             client.getOutputStream().use { rawOut ->
                 val buffered = java.io.BufferedOutputStream(rawOut, 8192)
-                val headers = StringBuilder()
-                    .append("HTTP/1.1 200 OK\r\n")
-                    .append("Content-Type: ").append(ENCRYPTED_MEDIA_TYPE).append("\r\n")
-                    .append("Content-Disposition: attachment; filename=\"")
-                    .append(zipName)
-                    .append("\"\r\n")
-                    .append("X-VoiceCamera-Encrypted: 1\r\n")
-                    .append("X-VoiceCamera-Plain-Filename: ")
-                    .append(zipName)
-                    .append("\r\n")
-                    .append("Connection: close\r\n\r\n")
-                buffered.write(headers.toString().toByteArray())
-                StreamingFileCipher.encryptingOutputStream(buffered, pinChars, salt).use { encOut ->
-                    ZipOutputStream(encOut).use { zos ->
-                        for (item in files) {
-                            zos.putNextEntry(ZipEntry(item.displayName))
-                            VoiceCameraMedia.openInputStream(context, item)?.use { it.copyTo(zos) }
-                                ?: Log.w(TAG, "zip skip unreadable: ${item.displayName}")
-                            zos.closeEntry()
-                        }
-                        zos.finish()
-                    }
-                }
+                writeResponseHeaders(buffered, status, statusMsg, bodyLen, extraHeaders)
+                copyFileRange(cache.encryptedFile, buffered, HttpByteRange(bodyStart, bodyEnd))
                 buffered.flush()
                 rawOut.flush()
             }
-            completed = true
         } catch (e: Throwable) {
-            Log.w(TAG, "zip transfer aborted: ${e.message}")
-        } finally {
-            pinChars.fill('\u0000')
-        }
-        if (completed) {
-            try {
-                onFilesDelivered?.invoke(files)
-            } catch (e: Throwable) {
-                Log.e(TAG, "onFilesDelivered handler threw", e)
-            }
+            Log.w(TAG, "download-all transfer aborted: ${e.message}")
         }
     }
+
+    private fun handleDownloadAllComplete(client: Socket) {
+        val cache = downloadAllCache.current()
+        if (cache == null) {
+            respond(client, 409, "Conflict", "text/plain; charset=utf-8", "No active download-all.".toByteArray())
+            return
+        }
+        try {
+            onFilesDelivered?.invoke(cache.sourceFiles)
+        } catch (e: Throwable) {
+            Log.e(TAG, "onFilesDelivered handler threw", e)
+        }
+        downloadAllCache.clear()
+        respond(client, 200, "OK", "text/plain; charset=utf-8", "OK".toByteArray())
+    }
+
+    private fun respondHeaders(
+        client: Socket,
+        status: Int,
+        statusMsg: String,
+        bodyLen: Long,
+        extra: Map<String, String>,
+    ) {
+        try {
+            client.getOutputStream().use { out ->
+                writeResponseHeaders(out, status, statusMsg, bodyLen, extra)
+                out.flush()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun writeResponseHeaders(
+        out: java.io.OutputStream,
+        status: Int,
+        statusMsg: String,
+        bodyLen: Long,
+        extra: Map<String, String>,
+    ) {
+        val sb = StringBuilder()
+            .append("HTTP/1.1 ")
+            .append(status)
+            .append(' ')
+            .append(statusMsg)
+            .append("\r\n")
+        for ((k, v) in extra) {
+            sb.append(k).append(": ").append(v).append("\r\n")
+        }
+        sb.append("Content-Length: ").append(bodyLen).append("\r\n")
+        sb.append("Connection: close\r\n\r\n")
+        out.write(sb.toString().toByteArray())
+    }
+
+    private data class ResponseRange(
+        val status: Int,
+        val statusMsg: String,
+        val bodyStart: Long,
+        val bodyEnd: Long,
+    )
 
     private fun respond(
         client: Socket,
@@ -1068,6 +1142,127 @@ class FileHttpServer(
               function cryptoReady(){
                 return window.VcCrypto&&typeof VcCrypto.deriveKey==='function'&&typeof VcCrypto.decryptGcm==='function';
               }
+              var IDB_NAME='VoiceCameraTransfer';
+              var IDB_STORE='partial';
+              function idbOpen(){
+                return new Promise(function(resolve,reject){
+                  var req=indexedDB.open(IDB_NAME,1);
+                  req.onupgradeneeded=function(){
+                    if(!req.result.objectStoreNames.contains(IDB_STORE)){
+                      req.result.createObjectStore(IDB_STORE);
+                    }
+                  };
+                  req.onsuccess=function(){resolve(req.result);};
+                  req.onerror=function(){reject(req.error);};
+                });
+              }
+              async function idbGet(key){
+                try{
+                  var db=await idbOpen();
+                  return new Promise(function(resolve,reject){
+                    var tx=db.transaction(IDB_STORE,'readonly');
+                    var r=tx.objectStore(IDB_STORE).get(key);
+                    r.onsuccess=function(){resolve(r.result||null);};
+                    r.onerror=function(){reject(r.error);};
+                  });
+                }catch(e){return null;}
+              }
+              async function idbPut(key,val){
+                var db=await idbOpen();
+                return new Promise(function(resolve,reject){
+                  var tx=db.transaction(IDB_STORE,'readwrite');
+                  tx.objectStore(IDB_STORE).put(val,key);
+                  tx.oncomplete=function(){resolve();};
+                  tx.onerror=function(){reject(tx.error);};
+                });
+              }
+              async function idbDel(key){
+                try{
+                  var db=await idbOpen();
+                  return new Promise(function(resolve,reject){
+                    var tx=db.transaction(IDB_STORE,'readwrite');
+                    tx.objectStore(IDB_STORE).delete(key);
+                    tx.oncomplete=function(){resolve();};
+                    tx.onerror=function(){reject(tx.error);};
+                  });
+                }catch(e){}
+              }
+              function mergeUint8Arrays(arrays){
+                var total=0,i;
+                for(i=0;i<arrays.length;i++) total+=arrays[i].length;
+                var out=new Uint8Array(total),off=0;
+                for(i=0;i<arrays.length;i++){
+                  out.set(arrays[i],off);
+                  off+=arrays[i].length;
+                }
+                return out;
+              }
+              function bytesBodyReader(u8){
+                var pos=0;
+                return {
+                  read:function(){
+                    if(pos>=u8.length) return Promise.resolve({done:true});
+                    var slice=u8.subarray(pos);
+                    pos=u8.length;
+                    return Promise.resolve({done:false,value:slice});
+                  }
+                };
+              }
+              async function fetchEncryptedResumable(url,onProgress){
+                var resumeKey='dl:'+url;
+                var saved=await idbGet(resumeKey);
+                var parts=[];
+                var received=0;
+                var total=null;
+                var filename='VoiceCamera.zip';
+                if(saved&&saved.url===url&&saved.data){
+                  parts.push(new Uint8Array(saved.data));
+                  received=parts[0].length;
+                  total=saved.total||null;
+                  if(saved.filename) filename=saved.filename;
+                }
+                if(received===0){
+                  var head=await fetch(url,{method:'HEAD',credentials:'include'});
+                  if(!head.ok) throw new Error('HTTP '+head.status);
+                  var cl=head.headers.get('Content-Length');
+                  if(cl) total=parseInt(cl,10);
+                  var pf=head.headers.get('X-VoiceCamera-Plain-Filename');
+                  if(pf) filename=pf;
+                }
+                while(total==null||received<total){
+                  var opts={credentials:'include'};
+                  if(received>0) opts.headers={'Range':'bytes='+received+'-'};
+                  var res=await fetch(url,opts);
+                  if(res.status!==200&&res.status!==206) throw new Error('HTTP '+res.status);
+                  if(total==null){
+                    var cr=res.headers.get('Content-Range');
+                    if(cr){
+                      var slash=cr.lastIndexOf('/');
+                      if(slash>=0) total=parseInt(cr.substring(slash+1),10);
+                    }
+                    if(total==null){
+                      var lh=res.headers.get('Content-Length');
+                      if(lh&&(res.status===200||received===0)) total=parseInt(lh,10);
+                    }
+                    var pf2=res.headers.get('X-VoiceCamera-Plain-Filename');
+                    if(pf2) filename=pf2;
+                  }
+                  var chunk=await res.arrayBuffer();
+                  if(!chunk.byteLength) break;
+                  parts.push(new Uint8Array(chunk));
+                  received+=chunk.byteLength;
+                  if(onProgress) onProgress(received,total);
+                  var merged=mergeUint8Arrays(parts);
+                  parts=[merged];
+                  await idbPut(resumeKey,{url:url,total:total,filename:filename,data:merged.buffer});
+                  if(res.status===200) break;
+                }
+                if(!total||received<total){
+                  throw vcErr('truncated','Download incomplete: '+received+' of '+(total||'?')+' bytes');
+                }
+                await idbDel(resumeKey);
+                return {data:parts[0],filename:filename,total:total};
+              }
               async function decryptVcenStream(bodyReader,pin,iterations){
                 var br=createBufReader(bodyReader);
                 var head=await br.readExact(4+1+16+4);
@@ -1170,10 +1365,61 @@ class FileHttpServer(
                 }
                 return false;
               };
+              window.vcDownloadAll=async function(ev,el){
+                ev.preventDefault();
+                var url=el.getAttribute('href');
+                vcClearProgress();
+                vcSetProgress('Downloading…',0,null);
+                try{
+                  var got=await fetchEncryptedResumable(url,function(recv,tot){
+                    vcSetProgress('Downloading…',recv,tot);
+                  });
+                  vcSetProgress('Decrypting…',0,null);
+                  var saved=await savePlaintextStream(
+                    got.filename,
+                    bytesBodyReader(got.data),
+                    null,
+                    window.VC_CRYPTO,
+                    null
+                  );
+                  if(saved===null){vcClearProgress();return false;}
+                  vcSetProgress('Confirming…',saved,null);
+                  var done=await fetch('/download-all/complete',{method:'POST',credentials:'include'});
+                  if(!done.ok) throw new Error('Complete failed: HTTP '+done.status);
+                  vcClearProgress();
+                  vcStatus('Saved '+got.filename+' ('+fmtBytes(saved)+')');
+                  setTimeout(function(){location.assign('/');},200);
+                }catch(e){
+                  console.error('vcDownloadAll',e);
+                  vcClearProgress();
+                  var msg=(e&&e.message)?e.message:String(e);
+                  if(e&&e.vcCode==='truncated'){
+                    vcStatus('Interrupted — click Download all again to resume.');
+                    alert('Download interrupted: '+msg+'\n\nClick “Download all” again to resume.');
+                  }else{
+                    vcStatus('');
+                    alert('Download failed: '+msg);
+                  }
+                }
+                return false;
+              };
               window.vcConfirmDownloadAll=function(ev,count){
                 if(!confirm('Download ALL '+count+' file(s) and DELETE them from the phone?'))return false;
-                return window.vcDownload(ev,ev.currentTarget);
+                return window.vcDownloadAll(ev,ev.currentTarget);
               };
+              function vcCheckResumeHint(){
+                idbGet('dl:/download-all').then(function(saved){
+                  if(!saved||!saved.data||!saved.total) return;
+                  if(saved.data.byteLength>=saved.total) return;
+                  vcStatus('Interrupted download — click “Download all” to resume ('+
+                    fmtBytes(saved.data.byteLength)+' / '+fmtBytes(saved.total)+')');
+                });
+              }
+              if(document.readyState==='loading'){
+                document.addEventListener('DOMContentLoaded',vcCheckResumeHint);
+              }else{
+                vcCheckResumeHint();
+              }
             })();
             </script>
         """.trimIndent()

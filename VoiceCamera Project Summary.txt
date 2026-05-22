@@ -1,5 +1,5 @@
 VoiceCamera — Project Summary
-Last updated: 2026-05-22 (version 6.0.0, versionCode 30)
+Last updated: 2026-05-22 (version 6.1.0, versionCode 31)
 
 ================================================================================
 What you wanted
@@ -9,7 +9,7 @@ with no internet connection required, that saves photos and videos to the same
 gallery folder as the built-in camera (DCIM/VoiceCamera).
 
 ================================================================================
-What the app does today (v6.0)
+What the app does today (v6.1)
 ================================================================================
 
 1. Hands-free voice control (offline, Mandarin)
@@ -109,6 +109,9 @@ What the app does today (v6.0)
    - Settings gear still shows full settings including remote URL/PIN when server ON
    - VoiceCameraMedia.kt — MediaStore + filesystem listing
    - VCEN v1 streaming encryption for browser downloads
+   - **Download-all resume:** server caches encrypted ZIP with `Accept-Ranges: bytes`;
+     browser resumes via HTTP Range + IndexedDB; phone files deleted only after
+     POST `/download-all/complete`
    - Auto-stops after idle timeout; PIN lockout after failed attempts
 
 ================================================================================
@@ -128,6 +131,10 @@ v5.0.0 (2026-05-20): versionCode 27 — **major Camera2 migration complete:**
   - Aspect-matched recording (16:9 UHD / 4:3 max 4:3)
   - Person detection via PreviewFramePersonAnalyzer (TextureView getBitmap)
     for idle and in-recording; no parallel YUV analysis stream on record session
+
+v6.1.0 (2026-05-22): versionCode 31 —
+  - Download-all resume: cached encrypted ZIP, HTTP Range 206, browser IndexedDB
+    partial storage, POST /download-all/complete before phone file removal
 
 v6.0.0 (2026-05-22): versionCode 30 —
   - LAN remote transfer upgraded to HTTPS on port 8443
@@ -181,7 +188,11 @@ PersonWatchdog.kt               — 2 s / 5 s auto start/stop timers
 CaptureResolutionResolver.kt    — JPEG/video size tier selection
 VoskVoiceHelper.kt              — Offline Mandarin commands + shared mic during video
 VideoPcmAacMuxer.kt             — Video + AAC mux to MediaStore or cache
-RemoteTransferManager.kt        — LAN HTTP server, PIN, ZIP download
+RemoteTransferManager.kt        — LAN HTTPS server, PIN, download-all resume
+TransferDownloadAllCache.kt     — Cached encrypted ZIP + HTTP Range helpers
+LanTlsCertificate.kt          — Self-signed TLS for .local hostname
+LanMdnsAdvertiser.kt            — JmDNS + NSD service registration
+LanTransferHost.kt              — Hostname, port 8443, URL helpers
 activity_main.xml               — previewContainer + TextureView, top bar, status
 app/build.gradle.kts            — version 6.0.0; prepareVoskModel; release signing
 
