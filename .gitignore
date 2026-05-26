@@ -15,3 +15,14 @@ keystore/
 
 # Fetched at build time (~44 MB); rebuild with network once if missing.
 app/src/main/assets/vosk-model-small-cn-0.22/
+
+# Python E2E (browser_resume_e2e.py)
+.venv/
+__pycache__/
+*.pyc
+
+# Test artifacts (local debug captures)
+artifacts/
+
+# Kotlin build cache
+.kotlin/

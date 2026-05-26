@@ -1,5 +1,5 @@
 VoiceCamera — Project Summary
-Last updated: 2026-05-22 (version 6.1.0, versionCode 31)
+Last updated: 2026-05-25 (version 6.4.23, versionCode 68)
 
 ================================================================================
 What you wanted
@@ -9,7 +9,7 @@ with no internet connection required, that saves photos and videos to the same
 gallery folder as the built-in camera (DCIM/VoiceCamera).
 
 ================================================================================
-What the app does today (v6.1)
+What the app does today (v6.4.23)
 ================================================================================
 
 1. Hands-free voice control (offline, Mandarin)
@@ -108,10 +108,26 @@ What the app does today (v6.1)
    - JmDNS + NsdManager advertise `_https._tcp` on the LAN
    - Settings gear still shows full settings including remote URL/PIN when server ON
    - VoiceCameraMedia.kt — MediaStore + filesystem listing
-   - VCEN v1 streaming encryption for browser downloads
-   - **Download-all resume:** server caches encrypted ZIP with `Accept-Ranges: bytes`;
-     browser resumes via HTTP Range + IndexedDB; phone files deleted only after
+   - **PIN = access control only**; file bytes transfer over HTTPS (TLS) in plain form
+   - **Download-all:** plain ZIP streamed on the fly (no temp cache on phone);
+     restarts from scratch if interrupted; phone files deleted only after
      POST `/download-all/complete`
+   - **Individual file downloads (browser, v6.4.23):**
+     - HTTP Range + ETag/If-Range; server-side plain `.part` cache (TransferFileCache.kt)
+     - In-progress PC files use `{name}.vcpartial`; finalize copies to `.mp4` (Linux
+       file mode cannot rely on `handle.move()` in Downloads)
+     - **Linux Chrome file mode:** Save/Open pickers per file (Downloads not scannable);
+       pending final handle (`file:final-pending:`) separate from verified complete;
+       **Locate on disk** button; **Finish** for full-size `.vcpartial`; one Save
+       dialog on fresh download (no stacked pickers)
+     - **Already on disk:** IDB final handle verified by size; stale cache cleared
+       when handles missing; deleted files re-download correctly
+     - **Resume after refresh:** handle permission re-requested on click (no probe
+       without gesture); `vcDownloadBusy` prevents double-click freeze
+     - Per-file **Resume** / **Finish** banners; cross-browser partial resume when
+       folder mode or shared `.vcpartial` path is available
+   - **Test pyramid:** unit tests → `scripts/browser_resume_e2e.py --disk-only-tests`
+     → agent disk / chaos (`docs/MANUAL_BROWSER_RESUME.md`)
    - Auto-stops after idle timeout; PIN lockout after failed attempts
 
 ================================================================================
@@ -131,6 +147,52 @@ v5.0.0 (2026-05-20): versionCode 27 — **major Camera2 migration complete:**
   - Aspect-matched recording (16:9 UHD / 4:3 max 4:3)
   - Person detection via PreviewFramePersonAnalyzer (TextureView getBitmap)
     for idle and in-recording; no parallel YUV analysis stream on record session
+
+v6.4.23 (2026-05-25): versionCode 68 — **browser download stability (Linux file mode):**
+  - Refresh + resume: permission re-request on click; no stacked file pickers
+  - Pending vs verified final handles; partial resume beats empty/wrong `.mp4`
+  - Full `.vcpartial` shows **Finish** (not false “on disk”); copy finalize not rename
+  - Deleted-file re-download; Locate on disk; single Save dialog on fresh download
+  - Disk-only + chaos E2E scripts; MANUAL_BROWSER_RESUME.md release gate
+
+v6.4.13–6.4.22 (2026-05-20…25): versionCode 58–67 — iterative browser resume fixes:
+  already-on-disk detection, picker `startIn`, resume button, finalize without
+  user-gesture picker, orphan/stale handle recovery, wrong-size / freeze fixes
+
+v6.4.5 (2026-05-20): versionCode 50 —
+  - Resume banner per file; ETag/If-Range; Firefox OPFS disk path for large files;
+    manual browser test documented as release gate
+
+v6.4.4 (2026-05-20): versionCode 49 —
+  - Chrome/Edge: save to Downloads via showSaveFilePicker (fixes “system files” folder error)
+  - Human-visible resume test: scripts/manual_browser_resume.sh + docs/MANUAL_BROWSER_RESUME.md
+
+v6.4.3 (2026-05-20): versionCode 48 —
+  - Chrome resume: directory handle + MDN permission re-grant; OPFS shim for E2E (`?vc_e2e=1`)
+  - Playwright browser E2E (Chrome + Firefox) in test-resume-download.sh
+
+v6.4.2 (2026-05-20): versionCode 47 —
+  - Chrome resume: re-grant file handle permission or open `.vcpartial` (not Save/replace);
+    seek before append on resume
+
+v6.4.1 (2026-05-20): versionCode 46 —
+  - Browser resume UX: in-progress PC files use `.vcpartial` temp extension;
+    Firefox fallback downloads via IndexedDB + default Downloads folder
+
+v6.4.0 (2026-05-20): versionCode 45 —
+  - **Breaking:** dropped VCEN file encryption; PIN is auth-only, HTTPS provides
+    transport security; plain MIME types and byte-for-byte HTTP Range resume
+  - Browser saves HTTPS bytes directly (no decrypt); simpler IDB checkpoint
+  - Phone cache uses `.part` files under `remote_plain_cache` (old `.vcen` ignored)
+  - Server restart + new PIN no longer breaks resume downloads
+
+v6.2.1 (2026-05-22): versionCode 33 —
+  - Individual file download UX: instant HEAD, tee stream on first GET, 0% progress bar,
+    streaming fetch progress, skip duplicate saves via browser IndexedDB registry
+
+v6.2.0 (2026-05-22): versionCode 32 —
+  - Download-all streams zip+encrypt on the fly (no phone temp file)
+  - Individual file downloads: encrypted cache + HTTP Range resume in browser
 
 v6.1.0 (2026-05-22): versionCode 31 —
   - Download-all resume: cached encrypted ZIP, HTTP Range 206, browser IndexedDB
@@ -188,20 +250,28 @@ PersonWatchdog.kt               — 2 s / 5 s auto start/stop timers
 CaptureResolutionResolver.kt    — JPEG/video size tier selection
 VoskVoiceHelper.kt              — Offline Mandarin commands + shared mic during video
 VideoPcmAacMuxer.kt             — Video + AAC mux to MediaStore or cache
-RemoteTransferManager.kt        — LAN HTTPS server, PIN, download-all resume
-TransferDownloadAllCache.kt     — Cached encrypted ZIP + HTTP Range helpers
-LanTlsCertificate.kt          — Self-signed TLS for .local hostname
+RemoteTransferManager.kt        — LAN HTTPS server, embedded browser download/resume JS
+TransferFileCache.kt            — Per-file plain `.part` cache + HTTP Range on phone
+TransferHttpRange.kt            — HTTP Range parse/copy helpers
+LanTlsCertificate.kt            — Self-signed TLS for .local hostname
 LanMdnsAdvertiser.kt            — JmDNS + NSD service registration
 LanTransferHost.kt              — Hostname, port 8443, URL helpers
+scripts/browser_resume_e2e.py   — Playwright disk-only + resume E2E
+scripts/agent_chaos_resume.sh   — Chaos test (refresh, stale IDB, PIN restart)
+docs/MANUAL_BROWSER_RESUME.md   — Manual + automated browser resume release gate
 activity_main.xml               — previewContainer + TextureView, top bar, status
-app/build.gradle.kts            — version 6.0.0; prepareVoskModel; release signing
+app/build.gradle.kts            — version 6.4.23; prepareVoskModel; release signing
 
 Permissions: CAMERA, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, INTERNET,
 ACCESS_WIFI_STATE, WRITE_EXTERNAL_STORAGE (maxSdk 28)
 
-Primary test device: Samsung S9 (SM-G960U1) Android 10
+Primary test device: Samsung S9 (SM-G960U1) Android 10, serial 3031464a50433498
 
 Debug APK:   app/build/outputs/apk/debug/app-debug.apk
 Release APK: app/build/outputs/apk/release/app-release.apk
 
 Signing: keystore.properties + keystore/voicecamera-release.jks
+
+Release gate (browser JS changes):
+  .venv/bin/python scripts/browser_resume_e2e.py --disk-only-tests
+  VC_AGENT_CHAOS=1 ./scripts/test-resume-download.sh   # optional full chaos

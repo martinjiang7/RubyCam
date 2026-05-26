@@ -146,6 +146,8 @@ class MainActivity : AppCompatActivity() {
 
     private var remoteManager: RemoteTransferManager? = null
     private var remoteEnabled = false
+    private var remoteTogglePending = false
+    private var lastRemoteToggleClickMs = 0L
     private var remoteConnectionDialog: AlertDialog? = null
     private val keepAwakeWhenCharging = KeepAwakeWhenCharging(this)
     /** Pulses the yellow highlight behind [binding.btnRemote] while remote transfer is ON. */
@@ -1934,7 +1936,19 @@ class MainActivity : AppCompatActivity() {
     // ---- Remote transfer (LAN mode: embedded HTTP file server, no hotspot) ---------------------
 
     private fun onRemoteToggleClicked() {
+        if (remoteTogglePending) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastRemoteToggleClickMs < REMOTE_TOGGLE_DEBOUNCE_MS) return
+        lastRemoteToggleClickMs = now
+        remoteTogglePending = true
+        updateRemoteButtonAppearance()
         if (remoteEnabled) stopRemoteTransfer() else startRemoteTransfer()
+    }
+
+    private fun clearRemoteTogglePending() {
+        if (!remoteTogglePending) return
+        remoteTogglePending = false
+        updateRemoteButtonAppearance()
     }
 
     private fun startRemoteTransfer() {
@@ -1945,6 +1959,7 @@ class MainActivity : AppCompatActivity() {
             when (event) {
                 is RemoteTransferManager.Event.Started -> {
                     remoteEnabled = true
+                    clearRemoteTogglePending()
                     updateRemoteButtonAppearance()
                     setStatusText(getString(R.string.status_remote_on, event.info.serverUrl))
                     showRemoteConnectionDialog(event.info)
@@ -1952,6 +1967,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 is RemoteTransferManager.Event.Failed -> {
                     remoteEnabled = false
+                    clearRemoteTogglePending()
                     updateRemoteButtonAppearance()
                     dismissRemoteConnectionDialog()
                     setStatusText(
@@ -1960,6 +1976,8 @@ class MainActivity : AppCompatActivity() {
                                 getString(R.string.status_remote_no_wifi)
                             RemoteTransferManager.REASON_WIFI_PANEL ->
                                 getString(R.string.status_remote_wifi_panel)
+                            RemoteTransferManager.REASON_PORT_IN_USE ->
+                                getString(R.string.status_remote_port_in_use)
                             else -> getString(R.string.status_remote_failed, event.reason)
                         },
                     )
@@ -1967,6 +1985,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 is RemoteTransferManager.Event.Stopped -> {
                     remoteEnabled = false
+                    clearRemoteTogglePending()
                     updateRemoteButtonAppearance()
                     dismissRemoteConnectionDialog()
                     setStatusTextRes(R.string.status_remote_off)
@@ -1974,6 +1993,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 is RemoteTransferManager.Event.IdleTimeout -> {
                     remoteEnabled = false
+                    clearRemoteTogglePending()
                     updateRemoteButtonAppearance()
                     dismissRemoteConnectionDialog()
                     setStatusTextRes(R.string.status_remote_idle)
@@ -1981,6 +2001,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 is RemoteTransferManager.Event.AuthLockout -> {
                     remoteEnabled = false
+                    clearRemoteTogglePending()
                     updateRemoteButtonAppearance()
                     dismissRemoteConnectionDialog()
                     setStatusTextRes(R.string.status_remote_lockout)
@@ -2033,6 +2054,7 @@ class MainActivity : AppCompatActivity() {
     private fun stopRemoteTransfer() {
         remoteManager?.stop()
         remoteEnabled = false
+        clearRemoteTogglePending()
         updateRemoteButtonAppearance()
         dismissRemoteConnectionDialog()
         setStatusTextRes(R.string.status_remote_off)
@@ -2043,6 +2065,9 @@ class MainActivity : AppCompatActivity() {
     private fun updateRemoteButtonAppearance() {
         remotePulseAnimator?.cancel()
         remotePulseAnimator = null
+
+        binding.btnRemote.isEnabled = !remoteTogglePending
+        binding.btnRemote.alpha = if (remoteTogglePending) 0.5f else 1f
 
         val src = binding.btnRemote.drawable ?: return
         val wrapped = DrawableCompat.wrap(src.mutate())
@@ -2371,6 +2396,7 @@ class MainActivity : AppCompatActivity() {
         private val REMOTE_BTN_ICON_OFF = Color.parseColor("#9E9E9E")
         /** One full bright→dim→bright cycle on the yellow background. */
         private const val REMOTE_PULSE_DURATION_MS = 500L
+        private const val REMOTE_TOGGLE_DEBOUNCE_MS = 1500L
 
         /** Delay before Camera2 record after idle preview pauses. */
         private const val CAMERA2_AFTER_PAUSE_DELAY_MS = 50L

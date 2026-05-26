@@ -10,14 +10,20 @@ import android.provider.Settings
 import android.util.Log
 import java.io.File
 import java.io.IOException
+import java.net.BindException
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -74,6 +80,8 @@ class RemoteTransferManager(
     private var lastSessionFailedAuthAttempts: Int = 0
     /** True if we turned the Wi-Fi radio on at session start (off again in [restoreWifiRadioIfNeeded]). */
     private var wifiRadioWasOffBeforeSession = false
+    @Volatile private var startCancelled = false
+    @Volatile private var startInFlight = false
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "vc-remote-wifi").apply { isDaemon = true }
     }
@@ -90,22 +98,53 @@ class RemoteTransferManager(
             state.get()?.let { listener(Event.Started(it)) }
             return
         }
+        synchronized(this) {
+            if (startInFlight) return
+            startCancelled = false
+            startInFlight = true
+        }
         worker.execute {
+            if (startCancelled) {
+                finishStartAttempt()
+                return@execute
+            }
             val ip = ensureWifiAndPickIpv4(listener) ?: return@execute
+            if (startCancelled) {
+                finishStartAttempt()
+                return@execute
+            }
             mainHandler.post { startServerAfterWifiReady(ip, listener) }
         }
     }
 
+    private fun finishStartAttempt() {
+        synchronized(this) {
+            startInFlight = false
+        }
+    }
+
     private fun startServerAfterWifiReady(ip: String, listener: (Event) -> Unit) {
+        if (startCancelled) {
+            finishStartAttempt()
+            return
+        }
         if (isActive()) {
+            finishStartAttempt()
             state.get()?.let { listener(Event.Started(it)) }
             return
         }
         val pin = generatePin()
         val hostname = LanTransferHost.hostname(context.applicationContext)
         lastSessionFailedAuthAttempts = 0
+        val bindAddr = LanTlsCertificate.bindAddress(context.applicationContext, ip)
         try {
-            val sslSocket = LanTlsCertificate.openServerSocket(context.applicationContext, hostname, port)
+            val sslSocket =
+                LanTlsCertificate.openServerSocket(
+                    context.applicationContext,
+                    hostname,
+                    port,
+                    bindAddr,
+                )
             server =
                 FileHttpServer(
                     context = context.applicationContext,
@@ -120,7 +159,6 @@ class RemoteTransferManager(
                         mainHandler.post { stopInternal(emitListener = Event.AuthLockout) }
                     },
                 ).also { it.start(sslSocket) }
-            val bindAddr = LanTlsCertificate.bindAddress(context.applicationContext, ip)
             mdnsAdvertiser =
                 LanMdnsAdvertiser(context.applicationContext).also {
                     it.start(hostname, port, bindAddr)
@@ -135,7 +173,29 @@ class RemoteTransferManager(
             mdnsAdvertiser?.stop()
             mdnsAdvertiser = null
             restoreWifiRadioIfNeeded()
-            listener(Event.Failed("server error: ${e.message}"))
+            finishStartAttempt()
+            val reason =
+                if (e is BindException || e.cause is BindException) {
+                    REASON_PORT_IN_USE
+                } else {
+                    "server error: ${e.message}"
+                }
+            listener(Event.Failed(reason))
+            return
+        }
+        if (startCancelled) {
+            try {
+                server?.stop()
+            } catch (_: Throwable) {
+            }
+            server = null
+            try {
+                mdnsAdvertiser?.stop()
+            } catch (_: Throwable) {
+            }
+            mdnsAdvertiser = null
+            restoreWifiRadioIfNeeded()
+            finishStartAttempt()
             return
         }
         val info =
@@ -148,6 +208,7 @@ class RemoteTransferManager(
         state.set(info)
         currentListener = listener
         startIdleWatcher()
+        finishStartAttempt()
         listener(Event.Started(info))
     }
 
@@ -160,7 +221,10 @@ class RemoteTransferManager(
 
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         if (wm == null) {
-            mainHandler.post { listener(Event.Failed(REASON_NO_WIFI)) }
+            mainHandler.post {
+                finishStartAttempt()
+                listener(Event.Failed(REASON_NO_WIFI))
+            }
             return null
         }
 
@@ -174,6 +238,7 @@ class RemoteTransferManager(
             if (!enabled) {
                 mainHandler.post {
                     openWifiSettingsPanel()
+                    finishStartAttempt()
                     listener(Event.Failed(REASON_WIFI_PANEL))
                 }
                 return null
@@ -182,11 +247,18 @@ class RemoteTransferManager(
             Log.i(TAG, "Wi-Fi radio enabled for remote session")
         }
 
+        if (startCancelled) return null
+
         val ip = waitForWifiIpv4(WIFI_CONNECT_WAIT_MS)
         if (ip != null) return ip
 
+        if (startCancelled) return null
+
         restoreWifiRadioIfNeeded()
-        mainHandler.post { listener(Event.Failed(REASON_NO_WIFI)) }
+        mainHandler.post {
+            finishStartAttempt()
+            listener(Event.Failed(REASON_NO_WIFI))
+        }
         return null
     }
 
@@ -293,6 +365,7 @@ class RemoteTransferManager(
     private fun waitForWifiIpv4(timeoutMs: Long): String? {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
+            if (startCancelled) return null
             pickWifiIpv4()?.let { return it }
             try {
                 Thread.sleep(400)
@@ -315,10 +388,12 @@ class RemoteTransferManager(
     }
 
     fun stop() {
+        startCancelled = true
         stopInternal(emitListener = null)
     }
 
     private fun stopInternal(emitListener: Event?) {
+        startCancelled = true
         try { idleScheduler?.shutdownNow() } catch (_: Throwable) { /* ignore */ }
         idleScheduler = null
         lastSessionFailedAuthAttempts = server?.totalFailedAuthAttempts ?: lastSessionFailedAuthAttempts
@@ -330,6 +405,7 @@ class RemoteTransferManager(
         }
         mdnsAdvertiser = null
         state.set(null)
+        finishStartAttempt()
         restoreWifiRadioIfNeeded()
         if (emitListener != null) {
             val cb = currentListener
@@ -390,6 +466,8 @@ class RemoteTransferManager(
         const val REASON_NO_WIFI = "no-wifi"
         /** Android 10+: cannot toggle Wi-Fi; system panel was opened. */
         const val REASON_WIFI_PANEL = "wifi-panel"
+        /** Port 8443 already in use (often `adb reverse tcp:8443` while debugging). */
+        const val REASON_PORT_IN_USE = "port-in-use"
 
         /** Default idle timeout: 5 minutes with no client traffic → auto-shutdown. */
         const val DEFAULT_IDLE_TIMEOUT_MS: Long = 5 * 60 * 1000L
@@ -406,10 +484,10 @@ class RemoteTransferManager(
  * Endpoints:
  *  - `GET /`                    → login popup (or file list if session cookie is valid)
  *  - `POST /auth`               → verify PIN, set session cookie, redirect to `/`
- *  - `GET /crypto-params`       → session salt + KDF params (requires session)
- *  - `GET /static/vcen-crypto.js` → pure-JS decrypt (works on HTTP LAN; no crypto.subtle)
- *  - `GET /file/{name}`         → VCEN-encrypted stream (requires session)
- *  - `GET /download-all`        → cached encrypted ZIP (`Accept-Ranges`, resume)
+ *  - `GET /file/{name}`         → cached plain stream (`Accept-Ranges`, resume)
+ *  - `POST /file/{name}/delete` → remove one file from the phone (requires session)
+ *  - `POST /file/{name}/complete` → client finished save; clear phone transfer cache
+ *  - `GET /download-all`        → on-the-fly plain ZIP stream
  *  - `POST /download-all/complete` → client finished save; remove source files
  *
  * Wrong PINs on `POST /auth` count toward lockout. Not hardened for hostile networks.
@@ -427,6 +505,7 @@ class FileHttpServer(
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private val workers: ExecutorService = Executors.newFixedThreadPool(4)
+    private val activeClients = ConcurrentHashMap.newKeySet<Socket>()
     @Volatile private var running = false
 
     /** Running tally of *consecutive* wrong-PIN requests. Resets to 0 on any valid PIN. */
@@ -435,13 +514,22 @@ class FileHttpServer(
     private val totalAuthFailures = java.util.concurrent.atomic.AtomicInteger(0)
     /** True once the lockout callback has been fired, so we never fire it twice. */
     private val lockoutFired = java.util.concurrent.atomic.AtomicBoolean(false)
-    /** Active browser sessions: token → per-session KDF salt (16 bytes). */
-    private val sessions = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
-    private val downloadAllCache =
-        TransferDownloadAllCache(
+    /** Active browser sessions: token → authenticated. */
+    private val sessions = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val fileCache =
+        TransferFileCache(
             context.applicationContext,
-            File(context.cacheDir, "remote_download_all"),
+            File(context.cacheDir, "remote_plain_cache"),
         )
+
+    @Volatile
+    private var downloadAllSession: DownloadAllSession? = null
+
+    private data class DownloadAllSession(
+        val files: List<RemoteMediaFile>,
+        val zipDisplayName: String,
+        val fingerprint: String,
+    )
 
     /** Total number of wrong-PIN requests this server has ever seen. Surfaced in Settings. */
     val totalFailedAuthAttempts: Int get() = totalAuthFailures.get()
@@ -478,15 +566,38 @@ class FileHttpServer(
     fun stop() {
         running = false
         sessions.clear()
-        downloadAllCache.clear()
+        fileCache.dropMemoryIndex()
+        downloadAllSession = null
+        closeAllActiveClients()
         try { serverSocket?.close() } catch (_: Throwable) { /* ignore */ }
         serverSocket = null
         workers.shutdownNow()
+        try {
+            if (!workers.awaitTermination(3, TimeUnit.SECONDS)) {
+                Log.w(TAG, "HTTPS workers did not exit within 3s after stop")
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        acceptThread?.interrupt()
         acceptThread = null
     }
 
+    private fun closeAllActiveClients() {
+        for (client in activeClients) {
+            try {
+                client.close()
+            } catch (_: Throwable) {
+                // ignore
+            }
+        }
+        activeClients.clear()
+    }
+
     private fun handleClient(client: Socket) {
+        activeClients.add(client)
         try {
+            if (!running) return
             client.soTimeout = 15_000
             val input = client.getInputStream()
             val requestLine = readLine(input) ?: return
@@ -517,32 +628,39 @@ class FileHttpServer(
         } catch (_: Throwable) {
             // client disconnected / malformed request
         } finally {
+            activeClients.remove(client)
             try { client.close() } catch (_: Throwable) { /* ignore */ }
         }
     }
 
     private fun dispatch(client: Socket, req: HttpRequest) {
         val session = cookieValue(req.headers, SESSION_COOKIE)
-        val sessionSalt = session?.let { sessions[it] }
-        val authed = sessionSalt != null
+        val authed = session != null && sessions.containsKey(session)
 
         when {
             req.method == "POST" && req.path == "/auth" -> handleAuth(client, req)
             req.method == "POST" && req.path == "/download-all/complete" && authed ->
                 handleDownloadAllComplete(client)
+            req.method == "POST" && authed && req.path.startsWith("/file/") && req.path.endsWith("/complete") -> {
+                val encoded = req.path.removePrefix("/file/").removeSuffix("/complete")
+                handleFileComplete(client, encoded)
+            }
+            req.method == "POST" && authed && req.path.startsWith("/file/") && req.path.endsWith("/delete") -> {
+                val encoded = req.path.removePrefix("/file/").removeSuffix("/delete")
+                handleFileDelete(client, encoded)
+            }
             req.method != "GET" && req.method != "HEAD" -> {
                 respond(client, 405, "Method Not Allowed", "text/plain; charset=utf-8", "Method not allowed".toByteArray())
             }
             req.path == "/" || req.path.isEmpty() || req.path == "/index.html" -> {
-                if (authed) serveIndex(client, sessionSalt!!) else serveLoginPage(client, showError = false)
+                if (authed) serveIndex(client) else serveLoginPage(client, showError = false)
             }
             !authed -> respondRedirect(client, "/")
-            req.path == "/crypto-params" -> serveCryptoParams(client, sessionSalt!!)
-            req.path == "/static/vcen-crypto.js" -> serveVcenCryptoJs(client)
-            req.path.startsWith("/file/") -> serveFile(client, req.path.removePrefix("/file/"), sessionSalt!!)
-            req.path == "/download-all" && req.method == "HEAD" ->
-                serveDownloadAll(client, req, sessionSalt!!, headOnly = true)
-            req.path == "/download-all" -> serveDownloadAll(client, req, sessionSalt!!, headOnly = false)
+            req.path.startsWith("/file/") -> {
+                val encoded = req.path.removePrefix("/file/")
+                serveFile(client, req, encoded, headOnly = req.method == "HEAD")
+            }
+            req.path == "/download-all" -> serveDownloadAll(client)
             else -> respond(client, 404, "Not Found", "text/plain; charset=utf-8", "Not found".toByteArray())
         }
     }
@@ -552,7 +670,7 @@ class FileHttpServer(
         if (submitted == pin) {
             authFailureCount.set(0)
             val token = createSessionToken()
-            sessions[token] = StreamingFileCipher.randomSalt()
+            sessions[token] = true
             respondRedirect(client, "/", "Set-Cookie: $SESSION_COOKIE=$token; Path=/; HttpOnly\r\n")
             return
         }
@@ -653,11 +771,13 @@ class FileHttpServer(
             <p class='hint'>Bookmark this page — the hostname address stays the same each time.</p>
             </div></div>
             <script>
+            try{
+              if(new URLSearchParams(location.search).get('vc_e2e')==='1'){
+                sessionStorage.setItem('vc_e2e','1');
+              }
+            }catch(e){}
             document.getElementById('pin').addEventListener('input',function(e){
               this.value=this.value.replace(/\D/g,'').slice(0,4);
-            });
-            document.querySelector('form').addEventListener('submit',function(){
-              try{sessionStorage.setItem('vc_pin',document.getElementById('pin').value);}catch(e){}
             });
             </script>
             </body></html>
@@ -682,31 +802,9 @@ class FileHttpServer(
 
     private fun listMedia(): List<RemoteMediaFile> = VoiceCameraMedia.list(context, rootDir)
 
-    private fun serveCryptoParams(client: Socket, salt: ByteArray) {
-        val json = """{"salt":"${StreamingFileCipher.saltBase64(salt)}","chunkSize":${StreamingFileCipher.DEFAULT_CHUNK_PLAINTEXT},"iterations":${StreamingFileCipher.PBKDF2_ITERATIONS}}"""
-        respond(client, 200, "OK", "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
-    }
-
-    /**
-     * Serves in-browser PBKDF2 + AES-GCM for VCEN decrypt. On HTTPS LAN the browser may use
-     * [crypto.subtle]; [vcen-crypto.js] remains for compatibility.
-     */
-    private fun serveVcenCryptoJs(client: Socket) {
-        try {
-            context.assets.open("remote/vcen-crypto.js").use { input ->
-                val body = input.readBytes()
-                respond(client, 200, "OK", "application/javascript; charset=utf-8", body)
-            }
-        } catch (e: Throwable) {
-            Log.e(TAG, "vcen-crypto.js missing from assets", e)
-            respond(client, 500, "Internal Server Error", "text/plain; charset=utf-8", "crypto script unavailable".toByteArray())
-        }
-    }
-
-    private fun serveIndex(client: Socket, salt: ByteArray) {
+    private fun serveIndex(client: Socket) {
         val files = listMedia()
         val totalBytes = files.sumOf { VoiceCameraMedia.contentLength(it) }
-        val saltB64 = StreamingFileCipher.saltBase64(salt)
         val html = buildString {
             append("<!DOCTYPE html><html><head><meta charset='utf-8'>")
             append("<meta name='viewport' content='width=device-width, initial-scale=1'>")
@@ -719,7 +817,10 @@ class FileHttpServer(
             append(".btn-danger.disabled{background:#bdbdbd;pointer-events:none}")
             append("ul{list-style:none;padding:0;margin:0}")
             append("li{background:#fff;margin:6px 0;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.08)}")
-            append("a.file{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;color:#1B5E20;text-decoration:none;word-break:break-all}")
+            append("li.file-row{display:flex;align-items:stretch}")
+            append("a.file{display:flex;align-items:center;justify-content:space-between;flex:1;padding:14px 16px;color:#1B5E20;text-decoration:none;word-break:break-all;min-width:0}")
+            append(".btn-delete{align-self:center;flex-shrink:0;background:#B71C1C;color:#fff;border:none;padding:10px 14px;margin:8px 12px 8px 0;border-radius:8px;font-weight:600;cursor:pointer;font-size:.85em;white-space:nowrap}")
+            append(".btn-delete:disabled{background:#bdbdbd;cursor:default}")
             append(".size{color:#888;font-size:.85em;margin-left:12px;white-space:nowrap}")
             append(".empty{color:#888;padding:24px 0;text-align:center}")
             append(".meta{color:#666;font-size:.9em;margin-bottom:8px}")
@@ -733,21 +834,24 @@ class FileHttpServer(
             append("@keyframes vc-indet{0%{transform:translateX(-100%)}100%{transform:translateX(100%)}}")
             append(".dl-progress.active.indeterminate .dl-progress-bar{display:none}")
             append(".dl-progress.active.indeterminate .dl-progress-indet{display:block}")
+            append(".vc-resume-top{display:none;background:#E8F5E9;border:1px solid #A5D6A7;border-radius:8px;padding:12px 16px;margin:0 0 12px 0;color:#1B5E20;font-size:.9em}")
+            append(".vc-resume-banner{display:flex;align-items:center;gap:10px;padding:8px 16px;background:#FFF8E1;border-bottom:1px solid #FFE082;font-size:.85em;color:#5D4037}")
+            append(".vc-resume-btn{flex-shrink:0;background:#1B5E20;color:#fff;border:none;padding:8px 14px;border-radius:6px;font-weight:600;cursor:pointer;font-size:.85em}")
+            append(".vc-resume-btn:hover{background:#2E7D32}")
+            append("li.file-row.vc-has-partial{box-shadow:0 0 0 2px #FFB300}")
+            append("li.file-row.vc-on-disk{opacity:.85}")
+            append("li.file-row.vc-on-disk a.file::after{content:' (on disk)';font-size:.8em;color:#2E7D32}")
             append("</style>")
-            append("<script>window.VC_CRYPTO={salt:\"")
-            append(htmlEscape(saltB64))
-            append("\",chunkSize:")
-            append(StreamingFileCipher.DEFAULT_CHUNK_PLAINTEXT)
-            append(",iterations:")
-            append(StreamingFileCipher.PBKDF2_ITERATIONS)
-            append("};</script>")
-            // HTTPS secure context; vcen-crypto.js still bundled for broad browser support
-            append("<script src='/static/vcen-crypto.js'></script>")
-            append(browserDecryptScript())
+            append(browserTransferScript())
             append("</head><body>")
             append("<h2>VoiceCamera \u2014 ").append(files.size).append(" file(s)</h2>")
-            append("<p class='enc-note'>Downloads are encrypted (PIN). Your browser decrypts locally before saving. ")
-            append("Download-all can resume if interrupted (same remote session).</p>")
+            append("<p class='enc-note'>HTTPS encrypts transfers in transit; enter the PIN on the phone to connect. ")
+            append("On Linux, Chrome uses a Save dialog (not Downloads folder access). Navigate to Downloads on first save if needed. ")
+            append("On Windows/Mac you may choose your Downloads folder once. ")
+            append("Resume uses the file on disk; any browser can continue the same <code>*.vcpartial</code>. ")
+            append("Safe to stop or restart the server. Download-all streams immediately.</p>")
+            append("<div id='vc-resume-top' class='vc-resume-top' role='status'>")
+            append("Partial files on disk below — click <strong>Download</strong> or <strong>Resume</strong> to continue.</div>")
             append("<p id='vc-dl-status' class='dl-status' aria-live='polite'></p>")
             append("<div id='vc-dl-progress' class='dl-progress' aria-hidden='true'>")
             append("<div class='dl-progress-track'>")
@@ -771,12 +875,19 @@ class FileHttpServer(
                 append("<ul>")
                 for (item in files) {
                     val encoded = URLEncoder.encode(item.displayName, "UTF-8").replace("+", "%20")
-                    append("<li><a class='file vc-dl' href='/file/").append(encoded).append("' data-filename='")
+                    append("<li class='file-row'>")
+                    append("<a class='file vc-dl' href='/file/").append(encoded).append("' data-filename='")
                     append(htmlEscape(item.displayName))
+                    append("' data-plain-length='").append(VoiceCameraMedia.contentLength(item))
                     append("' onclick='return vcDownload(event,this);'>")
                     append("<span>").append(htmlEscape(item.displayName)).append("</span>")
                     append("<span class='size'>").append(formatBytes(VoiceCameraMedia.contentLength(item))).append("</span>")
-                    append("</a></li>")
+                    append("</a>")
+                    append("<button type='button' class='btn-delete' data-filename='")
+                    append(htmlEscape(item.displayName))
+                    append("' data-delete-url='/file/").append(encoded).append("/delete' ")
+                    append("onclick='return vcDeleteFile(event,this);'>Delete</button>")
+                    append("</li>")
                 }
                 append("</ul>")
             }
@@ -806,7 +917,12 @@ class FileHttpServer(
         }
     }
 
-    private fun serveFile(client: Socket, encodedName: String, salt: ByteArray) {
+    private fun serveFile(
+        client: Socket,
+        req: HttpRequest,
+        encodedName: String,
+        headOnly: Boolean,
+    ) {
         val name = try {
             URLDecoder.decode(encodedName, "UTF-8")
         } catch (_: Throwable) {
@@ -822,79 +938,14 @@ class FileHttpServer(
             respond(client, 404, "Not Found", "text/plain", "Not found".toByteArray())
             return
         }
-        val stream = VoiceCameraMedia.openInputStream(context, item)
-        if (stream == null) {
-            respond(client, 404, "Not Found", "text/plain", "Not readable".toByteArray())
-            return
-        }
         val safeName = name.replace("\"", "")
-        val pinChars = pin.toCharArray()
-        try {
-            client.soTimeout = 0
-            stream.use { input ->
-                client.getOutputStream().use { rawOut ->
-                    val buffered = java.io.BufferedOutputStream(rawOut, 8192)
-                    val headers = StringBuilder()
-                        .append("HTTP/1.1 200 OK\r\n")
-                        .append("Content-Type: ").append(ENCRYPTED_MEDIA_TYPE).append("\r\n")
-                        .append("Content-Disposition: attachment; filename=\"")
-                        .append(safeName)
-                        .append("\"\r\n")
-                        .append("X-VoiceCamera-Encrypted: 1\r\n")
-                        .append("X-VoiceCamera-Plain-Filename: ")
-                        .append(safeName)
-                        .append("\r\n")
-                        .append("X-VoiceCamera-Plain-Length: ")
-                        .append(VoiceCameraMedia.contentLength(item))
-                        .append("\r\n")
-                        .append("Connection: close\r\n\r\n")
-                    buffered.write(headers.toString().toByteArray())
-                    StreamingFileCipher.encryptingOutputStream(buffered, pinChars, salt).use { encOut ->
-                        input.copyTo(encOut)
-                    }
-                    buffered.flush()
-                    rawOut.flush()
-                }
-            }
-        } catch (_: Throwable) {
-            // client aborted
-        } finally {
-            pinChars.fill('\u0000')
+        val meta = fileCache.meta(item)
+        val total = meta.totalBytes
+        val etag = fileTransferEtag(TransferFileCache.fingerprint(item))
+        var range = parseHttpByteRange(req.headers["range"], total)
+        if (range != null && !ifRangeMatchesEntity(req.headers["if-range"], etag)) {
+            range = null
         }
-    }
-
-    /**
-     * Serves cached encrypted ZIP with `Accept-Ranges`. Source files are removed only after
-     * [handleDownloadAllComplete] (client confirms full save).
-     */
-    private fun serveDownloadAll(
-        client: Socket,
-        req: HttpRequest,
-        salt: ByteArray,
-        headOnly: Boolean,
-    ) {
-        val files = listMedia().sortedBy { it.displayName }
-        if (files.isEmpty()) {
-            if (headOnly) {
-                respondHeaders(client, 200, "OK", 0, emptyMap())
-            } else {
-                respond(client, 200, "OK", "text/plain; charset=utf-8", "No files to download.".toByteArray())
-            }
-            return
-        }
-        val pinChars = pin.toCharArray()
-        val cache =
-            try {
-                downloadAllCache.getOrBuild(files, pinChars, salt)
-            } finally {
-                pinChars.fill('\u0000')
-            }
-        if (cache == null) {
-            respond(client, 500, "Internal Server Error", "text/plain; charset=utf-8", "Could not prepare download.".toByteArray())
-            return
-        }
-        val total = cache.totalBytes
-        val range = parseHttpByteRange(req.headers["range"], total)
         val (status, statusMsg, bodyStart, bodyEnd) =
             if (range == null) {
                 ResponseRange(200, "OK", 0L, total - 1)
@@ -903,12 +954,14 @@ class FileHttpServer(
             }
         val bodyLen = bodyEnd - bodyStart + 1
         val extraHeaders = linkedMapOf<String, String>(
-            "Content-Type" to ENCRYPTED_MEDIA_TYPE,
+            "Content-Type" to mimeFor(name),
             "Accept-Ranges" to "bytes",
-            "Content-Disposition" to "attachment; filename=\"${cache.zipDisplayName.replace("\"", "")}\"",
-            "X-VoiceCamera-Encrypted" to "1",
-            "X-VoiceCamera-Plain-Filename" to cache.zipDisplayName,
+            "Content-Disposition" to "attachment; filename=\"${safeName.replace("\"", "")}\"",
+            "X-VoiceCamera-Plain-Filename" to safeName,
+            "X-VoiceCamera-Plain-Length" to meta.plainLength.toString(),
             "X-VoiceCamera-Resume" to "1",
+            "X-VoiceCamera-Cache-Length" to fileCache.partialLength(item).toString(),
+            "ETag" to etag,
         )
         if (status == 206) {
             extraHeaders["Content-Range"] = "bytes $bodyStart-$bodyEnd/$total"
@@ -917,32 +970,143 @@ class FileHttpServer(
             respondHeaders(client, status, statusMsg, bodyLen, extraHeaders)
             return
         }
+        if (bodyStart >= total) {
+            respond(client, 416, "Range Not Satisfiable", "text/plain; charset=utf-8", "Range beyond file.".toByteArray())
+            return
+        }
+        if (!running) {
+            respond(client, 503, "Service Unavailable", "text/plain; charset=utf-8", "Server stopped.".toByteArray())
+            return
+        }
         try {
             client.soTimeout = 0
             client.getOutputStream().use { rawOut ->
                 val buffered = java.io.BufferedOutputStream(rawOut, 8192)
                 writeResponseHeaders(buffered, status, statusMsg, bodyLen, extraHeaders)
-                copyFileRange(cache.encryptedFile, buffered, HttpByteRange(bodyStart, bodyEnd))
+                fileCache.streamPlain(
+                    item,
+                    buffered,
+                    HttpByteRange(bodyStart, bodyEnd),
+                ) { running }
                 buffered.flush()
                 rawOut.flush()
             }
         } catch (e: Throwable) {
-            Log.w(TAG, "download-all transfer aborted: ${e.message}")
+            Log.w(TAG, "file transfer aborted: ${e.message}")
         }
     }
 
+    /**
+     * Zip and send in one pass — no temp file on the phone.
+     * Source files are removed only after [handleDownloadAllComplete].
+     */
+    private fun serveDownloadAll(client: Socket) {
+        val files = listMedia().sortedBy { it.displayName }
+        if (files.isEmpty()) {
+            respond(client, 200, "OK", "text/plain; charset=utf-8", "No files to download.".toByteArray())
+            return
+        }
+        val zipName = "VoiceCamera-" +
+            SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) +
+            ".zip"
+        val fp = files.joinToString("|") { "${it.displayName}:${VoiceCameraMedia.contentLength(it)}" }
+        downloadAllSession = DownloadAllSession(files, zipName, fp)
+        val plainTotal = files.sumOf { VoiceCameraMedia.contentLength(it) }
+        if (!running) {
+            respond(client, 503, "Service Unavailable", "text/plain; charset=utf-8", "Server stopped.".toByteArray())
+            return
+        }
+        try {
+            client.soTimeout = 0
+            client.getOutputStream().use { rawOut ->
+                val buffered = java.io.BufferedOutputStream(rawOut, 8192)
+                val headers = linkedMapOf<String, String>(
+                    "Content-Type" to "application/zip",
+                    "Content-Disposition" to "attachment; filename=\"${zipName.replace("\"", "")}\"",
+                    "X-VoiceCamera-Plain-Filename" to zipName,
+                    "X-VoiceCamera-Plain-Length" to plainTotal.toString(),
+                )
+                writeResponseHeaders(buffered, 200, "OK", -1L, headers)
+                ZipOutputStream(buffered).use { zos ->
+                    for (item in files) {
+                        if (!running) throw IOException("server stopped")
+                        zos.putNextEntry(ZipEntry(item.displayName))
+                        VoiceCameraMedia.openInputStream(context, item)?.use { input ->
+                            copyWithAbortCheck(input, zos, shouldContinue = { running })
+                        } ?: Log.w(TAG, "zip skip unreadable: ${item.displayName}")
+                        zos.closeEntry()
+                    }
+                    zos.finish()
+                }
+                buffered.flush()
+                rawOut.flush()
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "download-all stream aborted: ${e.message}")
+        }
+    }
+
+    private fun handleFileComplete(client: Socket, encodedName: String) {
+        val name =
+            try {
+                URLDecoder.decode(encodedName.trimEnd('/'), "UTF-8")
+            } catch (_: Throwable) {
+                respond(client, 400, "Bad Request", "text/plain; charset=utf-8", "Bad name".toByteArray())
+                return
+            }
+        if (name.contains('/') || name.contains('\\') || name == "." || name == "..") {
+            respond(client, 400, "Bad Request", "text/plain; charset=utf-8", "Bad name".toByteArray())
+            return
+        }
+        listMedia().find { it.displayName == name }
+        fileCache.clear(name)
+        Log.i(TAG, "transfer cache cleared for $name after client complete")
+        respond(client, 200, "OK", "application/json; charset=utf-8", """{"ok":true}""".toByteArray())
+    }
+
+    private fun handleFileDelete(client: Socket, encodedName: String) {
+        val name =
+            try {
+                URLDecoder.decode(encodedName.trimEnd('/'), "UTF-8")
+            } catch (_: Throwable) {
+                respond(client, 400, "Bad Request", "text/plain; charset=utf-8", "Bad name".toByteArray())
+                return
+            }
+        if (name.contains('/') || name.contains('\\') || name == "." || name == "..") {
+            respond(client, 400, "Bad Request", "text/plain; charset=utf-8", "Bad name".toByteArray())
+            return
+        }
+        val item = listMedia().find { it.displayName == name }
+        if (item == null) {
+            respond(client, 404, "Not Found", "text/plain; charset=utf-8", "Not found".toByteArray())
+            return
+        }
+        if (!VoiceCameraMedia.delete(context, item)) {
+            respond(client, 500, "Internal Server Error", "text/plain; charset=utf-8", "Delete failed".toByteArray())
+            return
+        }
+        fileCache.clear(name)
+        downloadAllSession?.let { session ->
+            if (session.files.any { it.displayName == name }) {
+                downloadAllSession = null
+            }
+        }
+        Log.i(TAG, "browser deleted $name")
+        respond(client, 200, "OK", "text/plain; charset=utf-8", "OK".toByteArray())
+    }
+
     private fun handleDownloadAllComplete(client: Socket) {
-        val cache = downloadAllCache.current()
-        if (cache == null) {
+        val session = downloadAllSession
+        if (session == null) {
             respond(client, 409, "Conflict", "text/plain; charset=utf-8", "No active download-all.".toByteArray())
             return
         }
         try {
-            onFilesDelivered?.invoke(cache.sourceFiles)
+            onFilesDelivered?.invoke(session.files)
         } catch (e: Throwable) {
             Log.e(TAG, "onFilesDelivered handler threw", e)
         }
-        downloadAllCache.clear()
+        downloadAllSession = null
         respond(client, 200, "OK", "text/plain; charset=utf-8", "OK".toByteArray())
     }
 
@@ -978,7 +1142,9 @@ class FileHttpServer(
         for ((k, v) in extra) {
             sb.append(k).append(": ").append(v).append("\r\n")
         }
-        sb.append("Content-Length: ").append(bodyLen).append("\r\n")
+        if (bodyLen >= 0L) {
+            sb.append("Content-Length: ").append(bodyLen).append("\r\n")
+        }
         sb.append("Connection: close\r\n\r\n")
         out.write(sb.toString().toByteArray())
     }
@@ -1037,14 +1203,14 @@ class FileHttpServer(
     companion object {
         private const val TAG = "FileHttpServer"
         private const val SESSION_COOKIE = "vc_session"
-        private const val ENCRYPTED_MEDIA_TYPE = "application/vnd.voicecamera.encrypted"
         /** After this many *consecutive* wrong-PIN requests the server triggers a hard lockout. */
         const val DEFAULT_MAX_AUTH_FAILURES = 10
 
-        private fun browserDecryptScript(): String = """
+        private fun browserTransferScript(): String = """
             <script>
             (function(){
               var PAINT_MS=200;
+              var PARTIAL_EXT='.vcpartial';
               var prog={phase:'',bytes:0,total:null,dirty:false};
               var lastPaint=0;
               var paintScheduled=false;
@@ -1081,7 +1247,7 @@ class FileHttpServer(
                 if(!statusEl)return;
                 var b=prog.bytes;
                 var line=prog.phase;
-                if(b>0)line+=' '+fmtBytes(b)+' decrypted';
+                if(b>0) line+=' '+fmtBytes(b);
                 if(prog.total!=null&&prog.total>0){
                   var pct=Math.min(100,Math.round(100*b/prog.total));
                   line+=' ('+pct+'%)';
@@ -1116,31 +1282,31 @@ class FileHttpServer(
                 });
               }
               function vcErr(code,msg){var e=new Error(msg);e.vcCode=code;return e;}
-              function u32le(buf,off){return (buf[off]|(buf[off+1]<<8)|(buf[off+2]<<16)|(buf[off+3]<<24))>>>0;}
-              function createBufReader(reader){
-                var stash=new Uint8Array(0);
-                function append(chunk){
-                  var merged=new Uint8Array(stash.length+chunk.length);
-                  merged.set(stash,0);merged.set(chunk,stash.length);stash=merged;
-                }
-                return {
-                  readExact:async function(n){
-                    while(stash.length<n){
-                      var res=await reader.read();
-                      if(res.done){
-                        if(stash.length<n)throw vcErr('truncated','Download incomplete: connection closed after '+stash.length+' of '+n+' bytes');
-                        break;
-                      }
-                      if(res.value&&res.value.length)append(res.value);
-                    }
-                    var out=stash.subarray(0,n);
-                    stash=stash.subarray(n);
-                    return out;
-                  }
-                };
+              function tempFilename(finalName){
+                if(!finalName) return 'download'+PARTIAL_EXT;
+                if(finalName.slice(-PARTIAL_EXT.length)===PARTIAL_EXT) return finalName;
+                return finalName+PARTIAL_EXT;
               }
-              function cryptoReady(){
-                return window.VcCrypto&&typeof VcCrypto.deriveKey==='function'&&typeof VcCrypto.decryptGcm==='function';
+              function isTempFilename(name){
+                return !!name&&name.slice(-PARTIAL_EXT.length)===PARTIAL_EXT;
+              }
+              function finalFromTemp(name){
+                if(!name||!isTempFilename(name)) return name;
+                return name.slice(0,-PARTIAL_EXT.length);
+              }
+              function mergeUint8Arrays(arrays){
+                var total=0,i;
+                for(i=0;i<arrays.length;i++) total+=arrays[i].length;
+                var out=new Uint8Array(total),off=0;
+                for(i=0;i<arrays.length;i++){out.set(arrays[i],off);off+=arrays[i].length;}
+                return out;
+              }
+              function triggerBrowserDownload(blob,filename){
+                var blobUrl=URL.createObjectURL(blob);
+                var a=document.createElement('a');
+                a.href=blobUrl;a.download=filename||'download';a.style.display='none';
+                document.body.appendChild(a);a.click();
+                setTimeout(function(){URL.revokeObjectURL(blobUrl);a.remove();},2000);
               }
               var IDB_NAME='VoiceCameraTransfer';
               var IDB_STORE='partial';
@@ -1187,53 +1353,790 @@ class FileHttpServer(
                   });
                 }catch(e){}
               }
-              function mergeUint8Arrays(arrays){
-                var total=0,i;
-                for(i=0;i<arrays.length;i++) total+=arrays[i].length;
-                var out=new Uint8Array(total),off=0;
-                for(i=0;i<arrays.length;i++){
-                  out.set(arrays[i],off);
-                  off+=arrays[i].length;
-                }
-                return out;
+              var META_DOWNLOADS_KEY='meta:downloadsDir';
+              var META_FILE_PARTIAL_PREFIX='file:partial:';
+              var META_FILE_FINAL_PREFIX='file:final:';
+              var META_FILE_FINAL_PENDING_PREFIX='file:final-pending:';
+              async function clearFinalPending(finalFilename){
+                await idbDel(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
               }
-              function bytesBodyReader(u8){
-                var pos=0;
-                return {
-                  read:function(){
-                    if(pos>=u8.length) return Promise.resolve({done:true});
-                    var slice=u8.subarray(pos);
-                    pos=u8.length;
-                    return Promise.resolve({done:false,value:slice});
+              async function promoteFinalHandle(finalFilename,handle){
+                await storeFileHandle(META_FILE_FINAL_PREFIX+finalFilename,handle);
+                await clearFinalPending(finalFilename);
+              }
+              function vcResumeKey(finalFilename){
+                return 'vc_resume:'+(finalFilename||'download');
+              }
+              function vcMarkResumeNeeded(finalFilename){
+                try{localStorage.setItem(vcResumeKey(finalFilename),'1');}catch(e){}
+              }
+              function vcClearResumeNeeded(finalFilename){
+                try{localStorage.removeItem(vcResumeKey(finalFilename));}catch(e){}
+              }
+              function vcResumeNeeded(finalFilename){
+                try{return localStorage.getItem(vcResumeKey(finalFilename))==='1';}catch(e){return false;}
+              }
+              function vcFinalCacheKey(finalFilename){
+                return 'vc_final:'+(finalFilename||'download');
+              }
+              function vcReadFinalCache(finalFilename){
+                try{
+                  var raw=localStorage.getItem(vcFinalCacheKey(finalFilename));
+                  if(!raw) return null;
+                  var o=JSON.parse(raw);
+                  if(!o||typeof o.size!=='number'||o.size<=0) return null;
+                  return o;
+                }catch(e){return null;}
+              }
+              function vcWriteFinalCache(finalFilename,size){
+                try{
+                  localStorage.setItem(vcFinalCacheKey(finalFilename),JSON.stringify({size:size,savedAt:Date.now()}));
+                }catch(e){}
+              }
+              function vcClearFinalCache(finalFilename){
+                try{localStorage.removeItem(vcFinalCacheKey(finalFilename));}catch(e){}
+              }
+              function probeCompleteFromCache(finalFilename,expectedTotal){
+                var cached=vcReadFinalCache(finalFilename);
+                if(!cached) return null;
+                if(expectedTotal&&cached.size!==expectedTotal) return null;
+                return cached;
+              }
+              async function clearStaleFinalIfUnverified(finalFilename,expectedTotal){
+                var finalRaw=await idbGet(META_FILE_FINAL_PREFIX+finalFilename);
+                if(!finalRaw) return;
+                var finalV=await tryVerifyPartialHandle(finalRaw,false);
+                if(!finalV.ok){
+                  if(finalV.reason==='not_found'){
+                    await idbDel(META_FILE_FINAL_PREFIX+finalFilename);
+                    vcClearFinalCache(finalFilename);
                   }
-                };
+                }else if(expectedTotal&&finalV.size!==expectedTotal){
+                  vcClearFinalCache(finalFilename);
+                }
               }
-              async function fetchEncryptedResumable(url,onProgress){
-                var resumeKey='dl:'+url;
-                var saved=await idbGet(resumeKey);
-                var parts=[];
-                var received=0;
-                var total=null;
-                var filename='VoiceCamera.zip';
-                if(saved&&saved.url===url&&saved.data){
-                  parts.push(new Uint8Array(saved.data));
-                  received=parts[0].length;
-                  total=saved.total||null;
-                  if(saved.filename) filename=saved.filename;
+              function preferSavePickerMode(){
+                if(!window.showSaveFilePicker) return false;
+                if(!window.showDirectoryPicker) return true;
+                try{
+                  if(/Linux/i.test(navigator.userAgent)) return true;
+                }catch(e){}
+                return false;
+              }
+              function applyPickerStartIn(opts,startInHandle){
+                if(startInHandle){
+                  opts.startIn=startInHandle;
+                }else if(!preferSavePickerMode()){
+                  try{opts.startIn='downloads';}catch(se){}
                 }
-                if(received===0){
-                  var head=await fetch(url,{method:'HEAD',credentials:'include'});
-                  if(!head.ok) throw new Error('HTTP '+head.status);
-                  var cl=head.headers.get('Content-Length');
-                  if(cl) total=parseInt(cl,10);
-                  var pf=head.headers.get('X-VoiceCamera-Plain-Filename');
-                  if(pf) filename=pf;
+                return opts;
+              }
+              function savePickerOpts(suggestedName,startInHandle,forFinal){
+                var opts={suggestedName:suggestedName,id:forFinal?'voicecamera-final':'voicecamera-partial'};
+                return applyPickerStartIn(opts,startInHandle);
+              }
+              function openPickerOpts(startInHandle){
+                var opts={
+                  multiple:false,
+                  id:'voicecamera-partial',
+                  types:[{description:'Partial download',accept:{'*/*':['.vcpartial']}}]
+                };
+                return applyPickerStartIn(opts,startInHandle);
+              }
+              function openFinalPickerOpts(startInHandle){
+                var opts={
+                  multiple:false,
+                  id:'voicecamera-final',
+                  types:[{description:'Media file',accept:{'video/*':['.mp4','.mov','.mkv'],'image/*':['.jpg','.jpeg','.png','.webp'],'*/*':[]}}]
+                };
+                return applyPickerStartIn(opts,startInHandle);
+              }
+              async function getPickerStartInHandle(tempName,finalFilename){
+                if(tempName){
+                  var part=await getStoredFileHandle(META_FILE_PARTIAL_PREFIX+tempName);
+                  if(part) return part;
                 }
-                while(total==null||received<total){
-                  var opts={credentials:'include'};
-                  if(received>0) opts.headers={'Range':'bytes='+received+'-'};
-                  var res=await fetch(url,opts);
+                if(finalFilename){
+                  var finPending=await getStoredFileHandle(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
+                  if(finPending) return finPending;
+                  var fin=await getStoredFileHandle(META_FILE_FINAL_PREFIX+finalFilename);
+                  if(fin) return fin;
+                }
+                return null;
+              }
+              async function getOpfsDownloadsDir(){
+                if(!navigator.storage||!navigator.storage.getDirectory) return null;
+                return navigator.storage.getDirectory();
+              }
+              async function getStoredFileHandle(key,requestIfNeeded){
+                var h=await idbGet(key);
+                if(!h) return null;
+                if(await verifyHandlePermission(h,requestIfNeeded!==false)) return h;
+                return null;
+              }
+              async function storeFileHandle(key,handle){
+                if(handle) await idbPut(key,handle);
+              }
+              async function tryVerifyPartialHandle(handle,requestIfNeeded){
+                if(requestIfNeeded===undefined) requestIfNeeded=true;
+                if(!handle) return {ok:false,reason:'missing'};
+                try{
+                  if(!(await verifyHandlePermission(handle,requestIfNeeded))){
+                    if(!requestIfNeeded&&typeof handle.queryPermission==='function'){
+                      var pq=await handle.queryPermission({mode:'readwrite'});
+                      if(pq==='prompt') return {ok:false,reason:'prompt'};
+                    }
+                    return {ok:false,reason:'denied'};
+                  }
+                  var f=await handle.getFile();
+                  return {ok:true,handle:handle,size:f.size,name:f.name||''};
+                }catch(e){
+                  if(e&&e.name==='NotFoundError') return {ok:false,reason:'not_found'};
+                  throw e;
+                }
+              }
+              function vcIsResuming(disk,name){
+                return !!(disk&&(disk.kind==='partial'||disk.kind==='partial_complete'||disk.kind==='stale_partial'))||vcResumeNeeded(name);
+              }
+              async function recoverPartialHandle(ctx,tempName,finalFilename,diskPartial){
+                var useTemp=tempName;
+                var hadPartial=diskPartial&&(diskPartial.kind==='partial'||diskPartial.kind==='partial_complete');
+                if(hadPartial){
+                  useTemp=diskPartial.tempName||tempName;
+                  var verified=await tryVerifyPartialHandle(diskPartial.handle);
+                  if(verified.ok&&verified.size>0){
+                    return {handle:verified.handle,bytesWritten:verified.size,tempName:useTemp};
+                  }
+                  await idbDel(META_FILE_PARTIAL_PREFIX+useTemp);
+                  vcMarkResumeNeeded(finalFilename);
+                }
+                var tryOpen=vcResumeNeeded(finalFilename)||hadPartial;
+                if(!tryOpen) return null;
+                vcStatus('Select the existing .vcpartial file in Downloads to resume.');
+                var handle=await resolvePartialHandleFileMode(useTemp,finalFilename,null,tryOpen);
+                if(!handle) return null;
+                var verified2=await tryVerifyPartialHandle(handle);
+                if(!verified2.ok){
+                  throw vcErr('stale_handle','Partial file no longer accessible on disk.');
+                }
+                if(verified2.size<=0) throw new Error('Partial file on disk is empty.');
+                return {handle:verified2.handle,bytesWritten:verified2.size,tempName:useTemp};
+              }
+              async function resolveDiskContext(){
+                if(vcE2eMode()||vcAgentDiskMode()){
+                  var testDir=await getOpfsDownloadsDir();
+                  if(testDir) return {mode:'dir',dirHandle:testDir};
+                }
+                if(preferSavePickerMode()){
+                  await idbDel(META_DOWNLOADS_KEY);
+                  return {mode:'file',dirHandle:null};
+                }
+                var stored=await idbGet(META_DOWNLOADS_KEY);
+                if(stored&&await verifyHandlePermission(stored)){
+                  return {mode:'dir',dirHandle:stored};
+                }
+                if(!window.showDirectoryPicker){
+                  if(window.showSaveFilePicker) return {mode:'file',dirHandle:null};
+                  return null;
+                }
+                vcStatus('Choose your Downloads folder (one time).');
+                try{
+                  var picked=await window.showDirectoryPicker({mode:'readwrite'});
+                  await idbPut(META_DOWNLOADS_KEY,picked);
+                  return {mode:'dir',dirHandle:picked};
+                }catch(e){
+                  if(e&&e.name==='AbortError') return null;
+                  if(window.showSaveFilePicker) return {mode:'file',dirHandle:null};
+                  throw e;
+                }
+              }
+              async function getDownloadsDirIfGranted(){
+                if(vcE2eMode()||vcAgentDiskMode()) return getOpfsDownloadsDir();
+                var stored=await idbGet(META_DOWNLOADS_KEY);
+                if(stored&&await verifyHandlePermission(stored)) return stored;
+                return null;
+              }
+              async function tryGetFileInDir(dirHandle,name){
+                if(!dirHandle||!name) return null;
+                try{
+                  var fh=await dirHandle.getFileHandle(name,{create:false});
+                  var f=await fh.getFile();
+                  return {handle:fh,size:f.size};
+                }catch(e){
+                  if(e&&e.name==='NotFoundError') return null;
+                  throw e;
+                }
+              }
+              async function clearStaleCacheIfNoHandles(finalFilename){
+                if(!vcReadFinalCache(finalFilename)) return;
+                var tempName=tempFilename(finalFilename);
+                var hasFinal=await idbGet(META_FILE_FINAL_PREFIX+finalFilename);
+                var hasPending=await idbGet(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
+                var hasPart=await idbGet(META_FILE_PARTIAL_PREFIX+tempName);
+                if(!hasFinal&&!hasPending&&!hasPart){
+                  vcClearFinalCache(finalFilename);
+                }
+              }
+              async function clearStalePendingFinal(finalFilename){
+                var pending=await idbGet(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
+                if(!pending) return;
+                var v=await tryVerifyPartialHandle(pending,false);
+                if(!v.ok&&v.reason==='not_found'){
+                  await idbDel(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
+                }
+              }
+              async function migrateStalePreallocatedFinal(finalFilename,expectedTotal){
+                if(!expectedTotal) return;
+                var finalRaw=await idbGet(META_FILE_FINAL_PREFIX+finalFilename);
+                if(!finalRaw) return;
+                var finalV=await tryVerifyPartialHandle(finalRaw,false);
+                if(!finalV.ok||finalV.size===expectedTotal) return;
+                var tempName=tempFilename(finalFilename);
+                var partRaw=await idbGet(META_FILE_PARTIAL_PREFIX+tempName);
+                if(!partRaw) return;
+                var partV=await tryVerifyPartialHandle(partRaw,false);
+                if(partV.ok&&partV.size>0){
+                  await storeFileHandle(META_FILE_FINAL_PENDING_PREFIX+finalFilename,finalRaw);
+                  await idbDel(META_FILE_FINAL_PREFIX+finalFilename);
+                  vcClearFinalCache(finalFilename);
+                }
+              }
+              async function probeDownloadsForFile(dirHandle,finalFilename,expectedTotal){
+                if(!dirHandle) return {kind:'none'};
+                var tempName=tempFilename(finalFilename);
+                var partState=null;
+                var partF=await tryGetFileInDir(dirHandle,tempName);
+                if(partF&&partF.size>0){
+                  if(expectedTotal&&partF.size>=expectedTotal){
+                    partState={kind:'partial_complete',size:partF.size,handle:partF.handle,tempName:tempName};
+                  }else{
+                    partState={kind:'partial',size:partF.size,handle:partF.handle,tempName:tempName};
+                  }
+                }
+                var finalF=await tryGetFileInDir(dirHandle,finalFilename);
+                if(finalF){
+                  if(!expectedTotal||finalF.size===expectedTotal){
+                    return {kind:'complete',size:finalF.size,finalFilename:finalFilename};
+                  }
+                  if(partState) return partState;
+                  return {kind:'wrong_final',size:finalF.size,finalFilename:finalFilename};
+                }
+                if(partState) return partState;
+                return {kind:'none'};
+              }
+              async function probeStoredFileHandles(finalFilename,expectedTotal){
+                var tempName=tempFilename(finalFilename);
+                await clearStalePendingFinal(finalFilename);
+                await clearStaleCacheIfNoHandles(finalFilename);
+                await migrateStalePreallocatedFinal(finalFilename,expectedTotal);
+                await clearStaleFinalIfUnverified(finalFilename,expectedTotal);
+                var partRaw=await idbGet(META_FILE_PARTIAL_PREFIX+tempName);
+                var partState=null;
+                if(partRaw){
+                  var partV=await tryVerifyPartialHandle(partRaw,false);
+                  if(partV.ok&&partV.size>0){
+                    if(expectedTotal&&partV.size>=expectedTotal){
+                      partState={kind:'partial_complete',size:partV.size,handle:partV.handle,tempName:tempName};
+                    }else{
+                      partState={kind:'partial',size:partV.size,handle:partV.handle,tempName:tempName};
+                    }
+                  }else if(partV.reason==='prompt'){
+                    partState={kind:'partial',size:0,handle:partRaw,tempName:tempName};
+                  }else if(partV.reason==='not_found'||partV.reason==='denied'){
+                    await idbDel(META_FILE_PARTIAL_PREFIX+tempName);
+                    partState={kind:'stale_partial',tempName:tempName};
+                  }
+                }
+                var finalRaw=await idbGet(META_FILE_FINAL_PREFIX+finalFilename);
+                if(finalRaw){
+                  var finalV=await tryVerifyPartialHandle(finalRaw,false);
+                  if(finalV.ok){
+                    if(!expectedTotal||finalV.size===expectedTotal){
+                      vcWriteFinalCache(finalFilename,finalV.size);
+                      return {kind:'complete',size:finalV.size,finalFilename:finalFilename};
+                    }
+                    if(partState&&(partState.kind==='partial'||partState.kind==='partial_complete')){
+                      return partState;
+                    }
+                    vcClearFinalCache(finalFilename);
+                    return {kind:'wrong_final',size:finalV.size,finalFilename:finalFilename};
+                  }
+                  if(finalV.reason==='not_found'){
+                    await idbDel(META_FILE_FINAL_PREFIX+finalFilename);
+                    vcClearFinalCache(finalFilename);
+                  }else if(finalV.reason==='denied'){
+                    if(partState) return partState;
+                    return {kind:'complete_unverified',finalFilename:finalFilename};
+                  }
+                }
+                if(partState) return partState;
+                return {kind:'none'};
+              }
+              async function openExistingFinalHandle(finalFilename,expectedTotal,options){
+                if(!window.showOpenFilePicker||!expectedTotal) return null;
+                options=options||{};
+                try{
+                  var tempName=tempFilename(finalFilename);
+                  var startIn=await getPickerStartInHandle(tempName,finalFilename);
+                  var handles=await window.showOpenFilePicker(openFinalPickerOpts(startIn));
+                  var opened=handles[0];
+                  if(!opened) return null;
+                  var existing=await opened.getFile();
+                  if(existing.name&&finalFilename&&existing.name!==finalFilename){
+                    return null;
+                  }
+                  if(existing.size!==expectedTotal){
+                    if(options.offerReplace&&confirm('Selected file size ('+fmtBytes(existing.size)+') differs from expected ('+fmtBytes(expectedTotal)+'). Replace with a fresh download?')){
+                      await storeFileHandle(META_FILE_FINAL_PREFIX+finalFilename,opened);
+                      vcClearFinalCache(finalFilename);
+                      vcClearResumeNeeded(finalFilename);
+                      return {kind:'replace',handle:opened,finalFilename:finalFilename};
+                    }
+                    alert('Selected file size ('+fmtBytes(existing.size)+') does not match expected ('+fmtBytes(expectedTotal)+').');
+                    return null;
+                  }
+                  await storeFileHandle(META_FILE_FINAL_PREFIX+finalFilename,opened);
+                  vcWriteFinalCache(finalFilename,existing.size);
+                  vcClearResumeNeeded(finalFilename);
+                  return {kind:'complete',size:existing.size,finalFilename:finalFilename};
+                }catch(e){
+                  if(e&&e.name==='AbortError') return null;
+                  throw e;
+                }
+              }
+              async function copyFileToHandle(srcFile,destHandle){
+                var writable=await destHandle.createWritable();
+                try{
+                  if(srcFile.stream){
+                    var reader=srcFile.stream().getReader();
+                    while(true){
+                      var part=await reader.read();
+                      if(part.done) break;
+                      if(part.value&&part.value.length) await writable.write(part.value);
+                    }
+                  }else{
+                    await writable.write(new Uint8Array(await srcFile.arrayBuffer()));
+                  }
+                }finally{
+                  try{await writable.close();}catch(ce){}
+                }
+              }
+              async function pickFinalSaveHandle(finalFilename,startInHandle){
+                if(!window.showSaveFilePicker) return null;
+                if(!startInHandle){
+                  startInHandle=await getPickerStartInHandle(tempFilename(finalFilename),finalFilename);
+                }
+                if(!startInHandle&&preferSavePickerMode()){
+                  vcStatus('Choose where to save '+finalFilename+' (same folder as the partial file).');
+                }
+                try{
+                  return await window.showSaveFilePicker(savePickerOpts(finalFilename,startInHandle,true));
+                }catch(e){
+                  if(e&&e.name==='AbortError') return null;
+                  throw e;
+                }
+              }
+              async function ensureFinalSaveHandle(finalFilename,partialHandle){
+                var existing=await getStoredFileHandle(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
+                if(existing){
+                  var verified=await tryVerifyPartialHandle(existing);
+                  if(verified.ok) return existing;
+                  await idbDel(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
+                }
+                var startIn=partialHandle||await getPickerStartInHandle(tempFilename(finalFilename),finalFilename);
+                var picked=await pickFinalSaveHandle(finalFilename,startIn);
+                if(!picked) return null;
+                await storeFileHandle(META_FILE_FINAL_PENDING_PREFIX+finalFilename,picked);
+                return picked;
+              }
+              async function removePartialHandle(partialHandle){
+                var partialRemoved=false;
+                try{
+                  if(partialHandle&&typeof partialHandle.remove==='function'){
+                    await partialHandle.remove();
+                    partialRemoved=true;
+                  }
+                }catch(re){}
+                return partialRemoved;
+              }
+              async function overwriteFinalFromPartial(partialHandle,finalFilename,destHandle){
+                var srcFile=await partialHandle.getFile();
+                await copyFileToHandle(srcFile,destHandle);
+                await promoteFinalHandle(finalFilename,destHandle);
+                vcWriteFinalCache(finalFilename,srcFile.size);
+                var partialRemoved=await removePartialHandle(partialHandle);
+                return {name:finalFilename,partialRemoved:partialRemoved};
+              }
+              async function finalizeViaSiblingCopy(partialHandle,finalFilename){
+                if(typeof partialHandle.getParent!=='function') return null;
+                try{
+                  var parent=await partialHandle.getParent();
+                  if(!parent||typeof parent.getFileHandle!=='function') return null;
+                  var dest=await parent.getFileHandle(finalFilename,{create:true});
+                  var srcFile=await partialHandle.getFile();
+                  await copyFileToHandle(srcFile,dest);
+                  await promoteFinalHandle(finalFilename,dest);
+                  vcWriteFinalCache(finalFilename,srcFile.size);
+                  var partialRemoved=await removePartialHandle(partialHandle);
+                  return {name:finalFilename,partialRemoved:partialRemoved};
+                }catch(e){
+                  console.warn('sibling copy finalize failed',e);
+                  return null;
+                }
+              }
+              async function finalizePartialHandleFileMode(partialHandle,finalFilename){
+                var finalHandle=await getStoredFileHandle(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
+                if(!finalHandle){
+                  finalHandle=await getStoredFileHandle(META_FILE_FINAL_PREFIX+finalFilename);
+                }
+                if(finalHandle){
+                  var finalVerified=await tryVerifyPartialHandle(finalHandle);
+                  if(finalVerified.ok){
+                    try{
+                      return await overwriteFinalFromPartial(partialHandle,finalFilename,finalHandle);
+                    }catch(copyErr){
+                      console.warn('finalize copy to stored final failed',copyErr);
+                    }
+                  }else if(finalVerified.reason==='not_found'){
+                    await idbDel(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
+                    await idbDel(META_FILE_FINAL_PREFIX+finalFilename);
+                  }
+                }
+                var sibling=await finalizeViaSiblingCopy(partialHandle,finalFilename);
+                if(sibling){
+                  await clearFinalPending(finalFilename);
+                  return sibling;
+                }
+                if(typeof partialHandle.move==='function'){
+                  try{
+                    await partialHandle.move(finalFilename);
+                    await promoteFinalHandle(finalFilename,partialHandle);
+                    vcWriteFinalCache(finalFilename,(await partialHandle.getFile()).size);
+                    return {name:finalFilename,partialRemoved:true};
+                  }catch(moveErr){
+                    console.warn('handle.move failed in file mode',moveErr);
+                  }
+                }
+                var srcFile=await partialHandle.getFile();
+                triggerBrowserDownload(srcFile,finalFilename);
+                var anchorPartialRemoved=await removePartialHandle(partialHandle);
+                await clearFinalPending(finalFilename);
+                vcWriteFinalCache(finalFilename,srcFile.size);
+                return {name:finalFilename,partialRemoved:anchorPartialRemoved,usedAnchorFallback:true};
+              }
+              async function probeDiskState(ctx,finalFilename,expectedTotal){
+                if(ctx&&ctx.mode==='dir'&&ctx.dirHandle){
+                  return probeDownloadsForFile(ctx.dirHandle,finalFilename,expectedTotal);
+                }
+                return probeStoredFileHandles(finalFilename,expectedTotal);
+              }
+              async function pickPartialSaveHandle(tempName,finalFilename,startInHandle){
+                if(!window.showSaveFilePicker) throw new Error('Save picker not available.');
+                if(!startInHandle){
+                  startInHandle=await getPickerStartInHandle(tempName,finalFilename);
+                }
+                if(!startInHandle&&preferSavePickerMode()){
+                  vcStatus('Navigate to Downloads and save '+tempName+' there.');
+                }
+                try{
+                  return await window.showSaveFilePicker(savePickerOpts(tempName,startInHandle,false));
+                }catch(e){
+                  if(e&&e.name==='AbortError') return null;
+                  throw e;
+                }
+              }
+              async function openPartialSaveHandle(tempName,finalFilename,startInHandle){
+                if(!window.showOpenFilePicker) return null;
+                if(!startInHandle){
+                  startInHandle=await getPickerStartInHandle(tempName,finalFilename);
+                }
+                try{
+                  var handles=await window.showOpenFilePicker(openPickerOpts(startInHandle));
+                  return handles[0];
+                }catch(e){
+                  if(e&&e.name==='AbortError') return null;
+                  throw e;
+                }
+              }
+              async function resolvePartialHandleFileMode(tempName,finalFilename,diskPartial,tryOpenExisting){
+                if(diskPartial&&(diskPartial.kind==='partial'||diskPartial.kind==='partial_complete')){
+                  return diskPartial.handle;
+                }
+                var startIn=await getPickerStartInHandle(tempName,finalFilename);
+                if(tryOpenExisting){
+                  var opened=await openPartialSaveHandle(tempName,finalFilename,startIn);
+                  if(opened){
+                    var existing=await opened.getFile();
+                    if(existing.size>0){
+                      if(existing.name&&tempName&&existing.name!==tempName){
+                        if(!confirm('Selected file "'+existing.name+'" may not match "'+tempName+'". Continue resuming?')){
+                          return null;
+                        }
+                      }
+                      await storeFileHandle(META_FILE_PARTIAL_PREFIX+tempName,opened);
+                      return opened;
+                    }
+                  }else{
+                    return null;
+                  }
+                }
+                var picked=await pickPartialSaveHandle(tempName,finalFilename,startIn);
+                if(!picked) return null;
+                await storeFileHandle(META_FILE_PARTIAL_PREFIX+tempName,picked);
+                return picked;
+              }
+              async function notifyFileComplete(fileUrl){
+                try{
+                  var completeUrl=fileUrl.replace(/\/?$/,'')+'/complete';
+                  await fetch(completeUrl,{method:'POST',credentials:'include'});
+                }catch(e){console.warn('file complete notify failed',e);}
+              }
+              async function readResponseToWritable(res,writable,bytesWritten,total,onProgress){
+                if(!res.body||!res.body.getReader){
+                  var buf=await res.arrayBuffer();
+                  if(buf.byteLength){
+                    await writable.write(new Uint8Array(buf));
+                    bytesWritten+=buf.byteLength;
+                    if(onProgress) onProgress(bytesWritten,total);
+                  }
+                  return bytesWritten;
+                }
+                var reader=res.body.getReader();
+                while(true){
+                  var part;
+                  try{part=await reader.read();}
+                  catch(readErr){
+                    throw vcErr('truncated','Download interrupted: '+(readErr&&readErr.message?readErr.message:String(readErr)));
+                  }
+                  if(part.done) break;
+                  if(!part.value||!part.value.length) continue;
+                  await writable.write(part.value);
+                  bytesWritten+=part.value.length;
+                  if(onProgress) onProgress(bytesWritten,total);
+                }
+                return bytesWritten;
+              }
+              async function appendResponseToHandle(handle,res,bytesWritten,total,onProgress){
+                try{
+                if(bytesWritten<=0){
+                  var fresh=await handle.createWritable();
+                  try{
+                    return await readResponseToWritable(res,fresh,0,total,onProgress);
+                  }finally{
+                    try{await fresh.close();}catch(ce){}
+                  }
+                }
+                var writable=await handle.createWritable({keepExistingData:true});
+                var seekOk=false;
+                try{
+                  if(typeof writable.seek==='function'){
+                    await writable.seek(bytesWritten);
+                    seekOk=true;
+                    return await readResponseToWritable(res,writable,bytesWritten,total,onProgress);
+                  }
+                }finally{
+                  if(seekOk){
+                    try{await writable.close();}catch(ce){}
+                  }else{
+                    try{await writable.close();}catch(ce){}
+                  }
+                }
+                var existing=await handle.getFile();
+                var existingU8=new Uint8Array(await existing.arrayBuffer());
+                var merged=await readResponseToBuffer(res,existingU8,onProgress);
+                var rewrite=await handle.createWritable();
+                try{
+                  await rewrite.write(merged.u8);
+                }finally{
+                  try{await rewrite.close();}catch(ce){}
+                }
+                return merged.bytesWritten;
+                }catch(e){
+                  if(e&&e.name==='NotFoundError'){
+                    throw vcErr('stale_handle','Partial file no longer on disk.');
+                  }
+                  throw e;
+                }
+              }
+              async function readResponseToBuffer(res,existingU8,onProgress){
+                var parts=existingU8&&existingU8.byteLength?[existingU8]:[];
+                var bytesWritten=existingU8?existingU8.byteLength:0;
+                if(!res.body||!res.body.getReader){
+                  var buf=await res.arrayBuffer();
+                  if(buf.byteLength){
+                    parts.push(new Uint8Array(buf));
+                    bytesWritten+=buf.byteLength;
+                    if(onProgress) onProgress(bytesWritten);
+                  }
+                  return {u8:mergeUint8Arrays(parts),bytesWritten:bytesWritten};
+                }
+                var reader=res.body.getReader();
+                while(true){
+                  var part;
+                  try{part=await reader.read();}
+                  catch(readErr){
+                    throw vcErr('truncated','Download interrupted: '+(readErr&&readErr.message?readErr.message:String(readErr)));
+                  }
+                  if(part.done) break;
+                  if(!part.value||!part.value.length) continue;
+                  parts.push(part.value);
+                  bytesWritten+=part.value.length;
+                  if(onProgress) onProgress(bytesWritten);
+                }
+                return {u8:mergeUint8Arrays(parts),bytesWritten:bytesWritten};
+              }
+              async function resolveFileTotal(url,total,finalFilename){
+                var head=await fetch(url,{method:'HEAD',credentials:'include'});
+                if(!head.ok) throw new Error('HTTP '+head.status);
+                var cl=head.headers.get('Content-Length');
+                if(cl) total=parseInt(cl,10);
+                var pf=head.headers.get('X-VoiceCamera-Plain-Filename');
+                if(pf) finalFilename=pf;
+                var pl=head.headers.get('X-VoiceCamera-Plain-Length');
+                if(pl) total=parseInt(pl,10);
+                var etag=head.headers.get('ETag');
+                return {total:total,finalFilename:finalFilename,etag:etag};
+              }
+              function fetchRangeHeaders(bytesWritten,etag){
+                var h={};
+                if(bytesWritten>0) h['Range']='bytes='+bytesWritten+'-';
+                if(bytesWritten>0&&etag) h['If-Range']=etag;
+                return h;
+              }
+              async function removePartialFromDir(dirHandle,tempName){
+                if(!dirHandle||!tempName||typeof dirHandle.removeEntry!=='function') return;
+                try{await dirHandle.removeEntry(tempName);}catch(re){}
+              }
+              async function checkResumeRangeResponse(res,bytesWritten,sentRange,dirHandle,tempName){
+                if(bytesWritten<=0||!sentRange||res.status!==200) return;
+                await removePartialFromDir(dirHandle,tempName);
+                throw new Error('File changed on phone — partial download cleared. Please start again.');
+              }
+              function vcE2eMode(){
+                try{
+                  if(new URLSearchParams(location.search).get('vc_e2e')==='1'){
+                    try{sessionStorage.setItem('vc_e2e','1');}catch(se){}
+                    return true;
+                  }
+                  try{return sessionStorage.getItem('vc_e2e')==='1';}catch(se2){return false;}
+                }catch(e){return false;}
+              }
+              function vcAgentDiskMode(){
+                try{
+                  if(new URLSearchParams(location.search).get('vc_agent_disk')==='1'){
+                    try{sessionStorage.setItem('vc_agent_disk','1');}catch(se){}
+                    return true;
+                  }
+                  try{return sessionStorage.getItem('vc_agent_disk')==='1';}catch(se2){return false;}
+                }catch(e){return false;}
+              }
+              async function mirrorPartialToDownloads(tempName,handle,bytesWritten){
+                if(!vcAgentDiskMode()||!handle||bytesWritten<=0) return;
+                try{
+                  var agentFile=await handle.getFile();
+                  var blob=agentFile.slice(0,bytesWritten);
+                  await fetch('http://127.0.0.1:9876/mirror?'+new URLSearchParams({name:tempName}),{
+                    method:'POST',body:blob
+                  });
+                }catch(mirErr){console.warn('agent disk mirror failed',mirErr);}
+              }
+              function diskDownloadSupported(){
+                return !!(window.showDirectoryPicker||window.showSaveFilePicker||vcE2eMode()||vcAgentDiskMode());
+              }
+              async function verifyHandlePermission(handle,requestIfNeeded){
+                if(requestIfNeeded===undefined) requestIfNeeded=true;
+                if(!handle||typeof handle.queryPermission!=='function') return true;
+                var mode={mode:'readwrite'};
+                if((await handle.queryPermission(mode))==='granted') return true;
+                if(!requestIfNeeded) return false;
+                if(typeof handle.requestPermission!=='function') return false;
+                return (await handle.requestPermission(mode))==='granted';
+              }
+              async function createPartialInDir(dirHandle,tempName){
+                if(!dirHandle) throw new Error('Downloads folder not available.');
+                if(!await verifyHandlePermission(dirHandle)) throw new Error('Downloads folder permission denied.');
+                return dirHandle.getFileHandle(tempName,{create:true});
+              }
+              async function finalizePartialHandle(dirHandle,handle,finalFilename,tempFilename,ctx){
+                if(ctx&&ctx.mode==='file'){
+                  return finalizePartialHandleFileMode(handle,finalFilename);
+                }
+                if(typeof handle.move==='function'){
+                  try{
+                    await handle.move(finalFilename);
+                    return {name:finalFilename,partialRemoved:true};
+                  }catch(moveErr){
+                    console.warn('handle.move failed, falling back to copy',moveErr);
+                  }
+                }
+                if(dirHandle){
+                  try{
+                    var dest=await dirHandle.getFileHandle(finalFilename,{create:true});
+                    var srcFile=await handle.getFile();
+                    var writable=await dest.createWritable();
+                    try{
+                      var stream=srcFile.stream();
+                      var reader=stream.getReader();
+                      while(true){
+                        var part=await reader.read();
+                        if(part.done) break;
+                        if(part.value&&part.value.length) await writable.write(part.value);
+                      }
+                    }finally{
+                      await writable.close();
+                    }
+                    var dirPartialRemoved=false;
+                    try{
+                      if(typeof handle.remove==='function'){
+                        await handle.remove();
+                        dirPartialRemoved=true;
+                      }
+                    }catch(re){}
+                    return {name:finalFilename,partialRemoved:dirPartialRemoved};
+                  }catch(e){
+                    console.warn('dir finalize copy failed',e);
+                  }
+                }
+                var srcFile=await handle.getFile();
+                if(!window.showSaveFilePicker){
+                  triggerBrowserDownload(srcFile,finalFilename);
+                  var opfsPartialRemoved=await removePartialHandle(handle);
+                  return {name:finalFilename,partialRemoved:opfsPartialRemoved};
+                }
+                triggerBrowserDownload(srcFile,finalFilename);
+                var filePartialRemoved=await removePartialHandle(handle);
+                return {name:finalFilename,partialRemoved:filePartialRemoved,usedAnchorFallback:true};
+              }
+              async function vcDownloadLoop(url,handle,bytesWritten,total,fileEtag,ctx,dirHandle,tempName,finalFilename){
+                while(total==null||bytesWritten<total){
+                  var rangeHdrs=fetchRangeHeaders(bytesWritten,fileEtag);
+                  var sentRange=bytesWritten>0;
+                  var opts={credentials:'include',headers:rangeHdrs};
+                  var res;
+                  try{res=await fetch(url,opts);}
+                  catch(netErr){
+                    await mirrorPartialToDownloads(tempName,handle,bytesWritten);
+                    throw vcErr('truncated','Network error: '+(netErr&&netErr.message?netErr.message:String(netErr)));
+                  }
+                  if(res.status===416){
+                    if(bytesWritten<=0){
+                      await removePartialFromDir(dirHandle,tempName);
+                      bytesWritten=0;
+                      if(ctx.mode==='dir'){
+                        handle=await createPartialInDir(dirHandle,tempName);
+                      }else{
+                        vcStatus('Select the existing .vcpartial file in Downloads to resume.');
+                        handle=await resolvePartialHandleFileMode(tempName,finalFilename,null,true);
+                        if(!handle) return null;
+                      }
+                      res=await fetch(url,{credentials:'include'});
+                      sentRange=false;
+                    }else{
+                      throw vcErr('truncated','Server cannot satisfy Range; try again.');
+                    }
+                  }
                   if(res.status!==200&&res.status!==206) throw new Error('HTTP '+res.status);
+                  await checkResumeRangeResponse(res,bytesWritten,sentRange,dirHandle,tempName);
                   if(total==null){
                     var cr=res.headers.get('Content-Range');
                     if(cr){
@@ -1242,164 +2145,357 @@ class FileHttpServer(
                     }
                     if(total==null){
                       var lh=res.headers.get('Content-Length');
-                      if(lh&&(res.status===200||received===0)) total=parseInt(lh,10);
+                      if(lh&&(res.status===200||bytesWritten===0)) total=bytesWritten+parseInt(lh,10);
+                      else if(lh&&res.status===206) total=bytesWritten+parseInt(lh,10);
                     }
                     var pf2=res.headers.get('X-VoiceCamera-Plain-Filename');
-                    if(pf2) filename=pf2;
+                    if(pf2){finalFilename=pf2;tempName=tempFilename(finalFilename);}
                   }
-                  var chunk=await res.arrayBuffer();
-                  if(!chunk.byteLength) break;
-                  parts.push(new Uint8Array(chunk));
-                  received+=chunk.byteLength;
-                  if(onProgress) onProgress(received,total);
-                  var merged=mergeUint8Arrays(parts);
-                  parts=[merged];
-                  await idbPut(resumeKey,{url:url,total:total,filename:filename,data:merged.buffer});
-                  if(res.status===200) break;
+                  var before=bytesWritten;
+                  bytesWritten=await appendResponseToHandle(handle,res,bytesWritten,total,function(bw,t){
+                    vcSetProgress(bytesWritten>0?'Resuming…':'Saving…',bw,t);
+                  });
+                  await mirrorPartialToDownloads(tempName,handle,bytesWritten);
+                  if(res.status===200&&bytesWritten>=total) break;
+                  if(res.status===200&&sentRange) break;
+                  if(bytesWritten===before) break;
                 }
-                if(!total||received<total){
-                  throw vcErr('truncated','Download incomplete: '+received+' of '+(total||'?')+' bytes');
-                }
-                await idbDel(resumeKey);
-                return {data:parts[0],filename:filename,total:total};
+                return {handle:handle,bytesWritten:bytesWritten,total:total,tempName:tempName,finalFilename:finalFilename,fileEtag:fileEtag};
               }
-              async function decryptVcenStream(bodyReader,pin,iterations){
-                var br=createBufReader(bodyReader);
-                var head=await br.readExact(4+1+16+4);
-                var magic=String.fromCharCode(head[0],head[1],head[2],head[3]);
-                if(magic!=='VCEN')throw new Error('Not a VCEN stream');
-                if(head[4]!==1)throw new Error('Unsupported VCEN version');
-                var salt=head.slice(5,21);
-                var chunkPlain=u32le(head,21);
-                var key=await VcCrypto.deriveKey(pin,salt,iterations);
-                async function nextChunk(){
-                  var lenBuf;
-                  try{lenBuf=await br.readExact(4);}catch(e){if(e&&e.vcCode==='truncated')return null;throw e;}
-                  var ctLen=u32le(lenBuf,0);
-                  if(ctLen===0)return null;
-                  var nonce=await br.readExact(12);
-                  var ct=await br.readExact(ctLen);
-                  try{
-                    return await VcCrypto.decryptGcm(key,nonce,ct);
-                  }catch(e){
-                    var m=(e&&e.message)||'';
-                    if(m.indexOf('GCM')>=0||m.indexOf('authentication')>=0){
-                      throw vcErr('auth','Decryption failed: wrong PIN or corrupted download');
+              async function downloadPlainToDisk(url,finalFilename,total,ctx,diskPartial,targetFinalHandle){
+                if(!ctx) throw vcErr('unsupported','Downloads folder not available.');
+                var dirHandle=ctx.mode==='dir'?ctx.dirHandle:null;
+                var handle=null;
+                var bytesWritten=0;
+                var tempName=tempFilename(finalFilename);
+                var fileEtag=null;
+                var skipFinalize=false;
+                if(targetFinalHandle){
+                  handle=targetFinalHandle;
+                  bytesWritten=0;
+                  skipFinalize=true;
+                  var metaReplace=await resolveFileTotal(url,total,finalFilename);
+                  total=metaReplace.total;
+                  finalFilename=metaReplace.finalFilename;
+                  tempName=tempFilename(finalFilename);
+                  fileEtag=metaReplace.etag||null;
+                }else{
+                var recovered=await recoverPartialHandle(ctx,tempName,finalFilename,diskPartial);
+                if(recovered){
+                  handle=recovered.handle;
+                  bytesWritten=recovered.bytesWritten;
+                  tempName=recovered.tempName||tempName;
+                }else{
+                  var metaHead=await resolveFileTotal(url,total,finalFilename);
+                  total=metaHead.total;
+                  finalFilename=metaHead.finalFilename;
+                  tempName=tempFilename(finalFilename);
+                  fileEtag=metaHead.etag||null;
+                  if(ctx.mode==='dir'){
+                    handle=await createPartialInDir(dirHandle,tempName);
+                  }else{
+                    var tryOpen=vcResumeNeeded(finalFilename);
+                    if(tryOpen){
+                      vcStatus('Select the existing .vcpartial file in Downloads to resume.');
+                    }else if(preferSavePickerMode()){
+                      vcStatus('Navigate to Downloads and save '+tempName+' there.');
                     }
-                    throw e;
+                    handle=await resolvePartialHandleFileMode(tempName,finalFilename,null,tryOpen);
+                    if(!handle) return null;
+                  }
+                  bytesWritten=0;
+                }
+                }
+                if(!skipFinalize){
+                if(ctx.mode==='file'&&diskPartial&&diskPartial.kind==='partial_complete'){
+                  await ensureFinalSaveHandle(finalFilename,handle);
+                }
+                await storeFileHandle(META_FILE_PARTIAL_PREFIX+tempName,handle);
+                }
+                if(bytesWritten>0&&(!total||!fileEtag)){
+                  var headR=await fetch(url,{method:'HEAD',credentials:'include'});
+                  if(headR.ok){
+                    if(!fileEtag) fileEtag=headR.headers.get('ETag');
+                    var clR=headR.headers.get('Content-Length');
+                    if(clR&&!total) total=parseInt(clR,10);
+                    var plR=headR.headers.get('X-VoiceCamera-Plain-Length');
+                    if(plR&&!total) total=parseInt(plR,10);
+                    var pfH=headR.headers.get('X-VoiceCamera-Plain-Filename');
+                    if(pfH){finalFilename=pfH;tempName=tempFilename(finalFilename);}
                   }
                 }
-                return {chunkPlain:chunkPlain,nextChunk:nextChunk};
-              }
-              async function savePlaintextStream(filename,bodyReader,pin,cryptoParams,plainTotal){
-                if(!cryptoReady()){
-                  alert('Decrypt library failed to load. Refresh the page and try again.');
-                  return null;
+                try{
+                  var loopResult=await vcDownloadLoop(url,handle,bytesWritten,total,fileEtag,ctx,dirHandle,tempName,finalFilename);
+                  if(!loopResult) return null;
+                  handle=loopResult.handle;
+                  bytesWritten=loopResult.bytesWritten;
+                  total=loopResult.total;
+                  tempName=loopResult.tempName;
+                  finalFilename=loopResult.finalFilename;
+                }catch(e){
+                  await mirrorPartialToDownloads(tempName,handle,bytesWritten);
+                  throw e;
                 }
-                var pinVal=pin||sessionStorage.getItem('vc_pin');
-                if(!pinVal){alert('PIN not found. Sign in again.');return null;}
-                var iterations=(cryptoParams&&cryptoParams.iterations)||100000;
-                var totalKnown=(plainTotal!=null&&!isNaN(plainTotal)&&plainTotal>0)?plainTotal:null;
-                if(!VcCrypto.hasSubtle()){
-                  vcSetProgress('Deriving key (LAN HTTP uses pure JS crypto)…',0,totalKnown);
+                if(total&&bytesWritten<total){
+                  await mirrorPartialToDownloads(tempName,handle,bytesWritten);
+                  throw vcErr('truncated','Download incomplete: '+bytesWritten+' of '+total+' bytes');
                 }
-                var dec=await decryptVcenStream(bodyReader,pinVal,iterations);
-                var plainBytes=0;
-                function onChunk(chunk){
-                  plainBytes+=chunk.byteLength;
-                  vcSetProgress('Decrypting…',plainBytes,totalKnown);
+                var finResult;
+                if(skipFinalize){
+                  finResult={name:finalFilename,partialRemoved:true};
+                  vcWriteFinalCache(finalFilename,total||bytesWritten);
+                }else{
+                finResult=await finalizePartialHandle(dirHandle,handle,finalFilename,tempName,ctx);
+                if(!finResult||!finResult.name) return null;
+                vcWriteFinalCache(finalFilename,total||bytesWritten);
                 }
-                if(window.showSaveFilePicker){
-                  var handle=await window.showSaveFilePicker({suggestedName:filename});
-                  var writable=await handle.createWritable();
+                if(!finResult||!finResult.name) return null;
+                var savedName=finResult.name;
+                vcClearResumeNeeded(finalFilename);
+                if(!skipFinalize){
+                await idbDel(META_FILE_PARTIAL_PREFIX+tempName);
+                }
+                if(vcAgentDiskMode()&&handle){
                   try{
-                    while(true){
-                      var chunk=await dec.nextChunk();
-                      if(!chunk)break;
-                      onChunk(chunk);
-                      await writable.write(chunk);
-                    }
-                  }finally{await writable.close();}
-                  return plainBytes;
+                    var doneFile=await handle.getFile();
+                    await fetch('http://127.0.0.1:9876/mirror?'+new URLSearchParams({name:savedName}),{
+                      method:'POST',body:doneFile
+                    });
+                    await fetch('http://127.0.0.1:9876/delete?'+new URLSearchParams({name:tempName}),{method:'POST'});
+                  }catch(agentFinErr){console.warn('agent disk finalize mirror failed',agentFinErr);}
                 }
+                await notifyFileComplete(url);
+                if(ctx.mode==='file'&&(!finResult.partialRemoved||finResult.usedAnchorFallback)){
+                  return {
+                    bytes:bytesWritten,
+                    warnPartial:!finResult.partialRemoved,
+                    warnAnchor:!!finResult.usedAnchorFallback
+                  };
+                }
+                return bytesWritten;
+              }
+              async function downloadOneShotPlain(url,finalFilename,total){
+                vcSetProgress('Downloading…',0,total);
+                var res=await fetch(url,{credentials:'include'});
+                if(!res.ok) throw new Error('HTTP '+res.status);
+                var pf=res.headers.get('X-VoiceCamera-Plain-Filename');
+                if(pf) finalFilename=pf;
+                var pl=res.headers.get('X-VoiceCamera-Plain-Length');
+                if(pl) total=parseInt(pl,10);
+                if(!res.body||!res.body.getReader){
+                  var buf=await res.arrayBuffer();
+                  triggerBrowserDownload(new Blob([buf]),finalFilename);
+                  await notifyFileComplete(url);
+                  return buf.byteLength;
+                }
+                var reader=res.body.getReader();
                 var parts=[];
+                var received=0;
                 while(true){
-                  var chunk=await dec.nextChunk();
-                  if(!chunk)break;
-                  onChunk(chunk);
-                  parts.push(chunk);
+                  var part=await reader.read();
+                  if(part.done) break;
+                  if(part.value&&part.value.length){
+                    parts.push(part.value);
+                    received+=part.value.length;
+                    vcSetProgress('Downloading…',received,total);
+                  }
                 }
-                vcSetProgress('Saving…',plainBytes,totalKnown);
-                var blob=new Blob(parts);
-                var url=URL.createObjectURL(blob);
-                var a=document.createElement('a');
-                a.href=url;a.download=filename;a.style.display='none';
-                document.body.appendChild(a);a.click();
-                setTimeout(function(){URL.revokeObjectURL(url);a.remove();},2000);
-                return plainBytes;
+                triggerBrowserDownload(new Blob(parts),finalFilename);
+                await notifyFileComplete(url);
+                return received;
               }
+              async function saveStreamToDisk(filename,bodyReader,total){
+                var handle;
+                try{
+                  handle=await window.showSaveFilePicker(savePickerOpts(filename,null,true));
+                }catch(e){
+                  if(e&&e.name==='AbortError') return null;
+                  throw e;
+                }
+                var writable=await handle.createWritable();
+                var bytesWritten=0;
+                try{
+                  if(bodyReader&&bodyReader.getReader){
+                    var reader=bodyReader.getReader();
+                    while(true){
+                      var part=await reader.read();
+                      if(part.done) break;
+                      if(!part.value||!part.value.length) continue;
+                      await writable.write(part.value);
+                      bytesWritten+=part.value.length;
+                      vcSetProgress('Saving…',bytesWritten,total);
+                    }
+                  }
+                }finally{
+                  await writable.close();
+                }
+                return bytesWritten;
+              }
+              var vcDownloadBusy=false;
               window.vcDownload=async function(ev,el){
                 ev.preventDefault();
+                if(vcDownloadBusy) return false;
+                vcDownloadBusy=true;
                 var url=el.getAttribute('href');
                 var name=el.getAttribute('data-filename')||'download';
+                var total=parseInt(el.getAttribute('data-plain-length')||'0',10)||null;
                 vcClearProgress();
-                vcSetProgress('Downloading…',0,null);
                 try{
-                  var res=await fetch(url,{credentials:'include'});
-                  if(!res.ok)throw new Error('HTTP '+res.status);
-                  var plainHdr=res.headers.get('X-VoiceCamera-Plain-Filename');
-                  if(plainHdr)name=plainHdr;
-                  var lenHdr=res.headers.get('X-VoiceCamera-Plain-Length');
-                  var plainTotal=lenHdr?parseInt(lenHdr,10):null;
-                  var saved=await savePlaintextStream(name,res.body.getReader(),null,window.VC_CRYPTO,plainTotal);
+                  var ctx=await resolveDiskContext();
+                  if(!ctx){
+                    if(!diskDownloadSupported()){
+                      if(!confirm('This browser cannot resume downloads. Download in one session?')){
+                        vcClearProgress();
+                        return false;
+                      }
+                      var oneShot=await downloadOneShotPlain(url,name,total);
+                      vcClearProgress();
+                      vcStatus('Saved '+name+' ('+fmtBytes(oneShot)+')');
+                      vcRefreshPartialUi();
+                      setTimeout(function(){location.assign('/');},200);
+                      return false;
+                    }
+                    vcClearProgress();
+                    vcStatus('Downloads access required for resume.');
+                    return false;
+                  }
+                  var disk=await probeDiskState(ctx,name,total);
+                  if(disk.kind==='complete'){
+                    vcStatus('Already on disk: '+(disk.finalFilename||name));
+                    vcRefreshPartialUi();
+                    return false;
+                  }
+                  if(disk.kind==='wrong_final'){
+                    vcClearFinalCache(name);
+                    var retryProbe=await probeDiskState(ctx,name,total);
+                    if(retryProbe.kind==='partial'||retryProbe.kind==='partial_complete'){
+                      disk=retryProbe;
+                    }else{
+                      vcClearProgress();
+                      alert('File on disk has wrong size. Delete '+name+' or its .vcpartial file and try again.');
+                      vcRefreshPartialUi();
+                      return false;
+                    }
+                  }
+                  var targetFinalHandle=null;
+                  if(ctx.mode==='file'&&!vcIsResuming(disk,name)&&total&&disk.kind==='complete_unverified'){
+                    vcStatus('If already downloaded, select the existing file (Cancel to download again).');
+                    var openedFinal=await openExistingFinalHandle(name,total,{offerReplace:true});
+                    if(openedFinal&&openedFinal.kind==='complete'){
+                      vcStatus('Already on disk: '+(openedFinal.finalFilename||name));
+                      vcRefreshPartialUi();
+                      return false;
+                    }
+                    if(openedFinal&&openedFinal.kind==='replace'){
+                      targetFinalHandle=openedFinal.handle;
+                      disk={kind:'none'};
+                    }else{
+                      disk={kind:'none'};
+                    }
+                  }
+                  var diskPartial=null;
+                  if(disk.kind==='partial'||disk.kind==='partial_complete'){
+                    if(disk.kind==='partial_complete'){
+                      vcSetProgress('Finishing…',disk.size,total);
+                    }else{
+                      vcSetProgress('Resuming…',disk.size,total);
+                    }
+                    diskPartial=disk;
+                  }else if(disk.kind==='stale_partial'){
+                    vcMarkResumeNeeded(name);
+                    vcSetProgress('Resuming…',0,total);
+                  }else if(ctx.mode==='file'&&vcResumeNeeded(name)){
+                    vcSetProgress('Resuming…',0,total);
+                  }else{
+                    vcSetProgress('Saving…',0,total);
+                  }
+                  var saved=await downloadPlainToDisk(url,name,total,ctx,diskPartial,targetFinalHandle);
                   if(saved===null){vcClearProgress();return false;}
                   vcClearProgress();
-                  vcStatus('Saved '+name+' ('+fmtBytes(saved)+')');
+                  var savedBytes=typeof saved==='object'?saved.bytes:saved;
+                  var statusMsg='Saved '+name+' ('+fmtBytes(savedBytes)+')';
+                  if(typeof saved==='object'&&saved.warnPartial){
+                    statusMsg+=' If a leftover .vcpartial remains in Downloads, delete it manually.';
+                  }
+                  if(typeof saved==='object'&&saved.warnAnchor){
+                    statusMsg+=' Final file saved via browser download (check your Downloads folder).';
+                  }
+                  vcStatus(statusMsg);
+                  vcRefreshPartialUi();
                   setTimeout(function(){location.assign('/');},200);
                 }catch(e){
                   console.error('vcDownload',e);
-                  vcClearProgress();
-                  vcStatus('');
                   var msg=(e&&e.message)?e.message:String(e);
-                  alert('Download failed: '+msg);
+                  if(e&&e.vcCode==='truncated'){
+                    vcMarkResumeNeeded(name);
+                    vcStatus('Interrupted — click Download again to resume from disk.');
+                    vcRefreshPartialUi();
+                    alert('Download interrupted: '+msg+'\n\nClick Download again to resume from the .vcpartial file in Downloads.');
+                  }else if(e&&e.vcCode==='stale_handle'){
+                    var staleTemp=tempFilename(name);
+                    await idbDel(META_FILE_PARTIAL_PREFIX+staleTemp);
+                    vcMarkResumeNeeded(name);
+                    vcStatus('Partial file not found — click Download and select the .vcpartial file.');
+                    vcRefreshPartialUi();
+                    alert('Partial file not found on disk. Click Download again and select the .vcpartial file in Downloads.');
+                  }else{
+                    vcClearProgress();
+                    vcStatus('');
+                    alert('Download failed: '+msg);
+                  }
+                  vcRefreshPartialUi();
+                }finally{
+                  vcDownloadBusy=false;
                 }
                 return false;
               };
               window.vcDownloadAll=async function(ev,el){
                 ev.preventDefault();
                 var url=el.getAttribute('href');
+                var name=el.getAttribute('data-filename')||'VoiceCamera.zip';
                 vcClearProgress();
                 vcSetProgress('Downloading…',0,null);
                 try{
-                  var got=await fetchEncryptedResumable(url,function(recv,tot){
-                    vcSetProgress('Downloading…',recv,tot);
-                  });
-                  vcSetProgress('Decrypting…',0,null);
-                  var saved=await savePlaintextStream(
-                    got.filename,
-                    bytesBodyReader(got.data),
-                    null,
-                    window.VC_CRYPTO,
-                    null
-                  );
+                  var res=await fetch(url,{credentials:'include'});
+                  if(!res.ok) throw new Error('HTTP '+res.status);
+                  var plainHdr=res.headers.get('X-VoiceCamera-Plain-Filename');
+                  if(plainHdr) name=plainHdr;
+                  var lenHdr=res.headers.get('X-VoiceCamera-Plain-Length');
+                  var plainTotal=lenHdr?parseInt(lenHdr,10):null;
+                  var saved;
+                  if(window.showSaveFilePicker&&res.body){
+                    saved=await saveStreamToDisk(name,res.body,plainTotal);
+                  }else if(res.body){
+                    var parts=[];
+                    var reader=res.body.getReader();
+                    var received=0;
+                    while(true){
+                      var part=await reader.read();
+                      if(part.done) break;
+                      if(part.value&&part.value.length){
+                        parts.push(part.value);
+                        received+=part.value.length;
+                        vcSetProgress('Saving…',received,plainTotal);
+                      }
+                    }
+                    triggerBrowserDownload(new Blob(parts,{type:'application/zip'}),name);
+                    saved=received;
+                  }else{
+                    throw new Error('Empty response body');
+                  }
                   if(saved===null){vcClearProgress();return false;}
-                  vcSetProgress('Confirming…',saved,null);
+                  vcSetProgress('Confirming…',saved,plainTotal);
                   var done=await fetch('/download-all/complete',{method:'POST',credentials:'include'});
                   if(!done.ok) throw new Error('Complete failed: HTTP '+done.status);
                   vcClearProgress();
-                  vcStatus('Saved '+got.filename+' ('+fmtBytes(saved)+')');
+                  vcStatus('Saved '+name+' ('+fmtBytes(saved)+')');
                   setTimeout(function(){location.assign('/');},200);
                 }catch(e){
                   console.error('vcDownloadAll',e);
                   vcClearProgress();
+                  vcStatus('');
                   var msg=(e&&e.message)?e.message:String(e);
-                  if(e&&e.vcCode==='truncated'){
-                    vcStatus('Interrupted — click Download all again to resume.');
-                    alert('Download interrupted: '+msg+'\n\nClick “Download all” again to resume.');
-                  }else{
-                    vcStatus('');
-                    alert('Download failed: '+msg);
-                  }
+                  alert('Download failed: '+msg+'\n\nIf interrupted, click Download all again to restart.');
                 }
                 return false;
               };
@@ -1407,21 +2503,179 @@ class FileHttpServer(
                 if(!confirm('Download ALL '+count+' file(s) and DELETE them from the phone?'))return false;
                 return window.vcDownloadAll(ev,ev.currentTarget);
               };
-              function vcCheckResumeHint(){
-                idbGet('dl:/download-all').then(function(saved){
-                  if(!saved||!saved.data||!saved.total) return;
-                  if(saved.data.byteLength>=saved.total) return;
-                  vcStatus('Interrupted download — click “Download all” to resume ('+
-                    fmtBytes(saved.data.byteLength)+' / '+fmtBytes(saved.total)+')');
-                });
+              window.vcDeleteFile=async function(ev,btn){
+                ev.preventDefault();
+                ev.stopPropagation();
+                var name=btn.getAttribute('data-filename')||'this file';
+                if(!confirm('Delete "'+name+'" from the phone?'))return false;
+                btn.disabled=true;
+                try{
+                  var url=btn.getAttribute('data-delete-url');
+                  var res=await fetch(url,{method:'POST',credentials:'include'});
+                  if(!res.ok){
+                    var txt=await res.text();
+                    throw new Error(txt||('HTTP '+res.status));
+                  }
+                  vcStatus('Deleted '+name);
+                  location.reload();
+                }catch(e){
+                  btn.disabled=false;
+                  alert('Delete failed: '+(e&&e.message?e.message:String(e)));
+                }
+                return false;
+              };
+              window.vcResumeDownload=function(ev,btn){
+                ev.preventDefault();
+                ev.stopPropagation();
+                var row=btn&&btn.closest?btn.closest('li.file-row'):null;
+                if(!row) return false;
+                var link=row.querySelector('a.file.vc-dl[href^="/file/"]');
+                if(!link) return false;
+                return vcDownload(ev,link);
+              };
+              window.vcLocateOnDisk=async function(ev,btn){
+                ev.preventDefault();
+                ev.stopPropagation();
+                var row=btn&&btn.closest?btn.closest('li.file-row'):null;
+                if(!row) return false;
+                var link=row.querySelector('a.file.vc-dl[href^="/file/"]');
+                if(!link) return false;
+                var name=link.getAttribute('data-filename')||'download';
+                var total=parseInt(link.getAttribute('data-plain-length')||'0',10)||null;
+                if(!total){
+                  alert('File size unknown — try Download instead.');
+                  return false;
+                }
+                vcClearProgress();
+                try{
+                  vcStatus('Select the existing file in Downloads.');
+                  var opened=await openExistingFinalHandle(name,total,{offerReplace:false});
+                  if(opened&&opened.kind==='complete'){
+                    vcStatus('Already on disk: '+(opened.finalFilename||name));
+                    vcRefreshPartialUi();
+                  }else{
+                    vcStatus('');
+                  }
+                }catch(e){
+                  alert('Locate failed: '+(e&&e.message?e.message:String(e)));
+                }
+                return false;
+              };
+              var vcRefreshGen=0;
+              async function vcRefreshPartialUi(){
+                var gen=++vcRefreshGen;
+                var top=document.getElementById('vc-resume-top');
+                var any=false;
+                var ctx=null;
+                if(vcE2eMode()||vcAgentDiskMode()){
+                  var testDir=await getOpfsDownloadsDir();
+                  if(testDir) ctx={mode:'dir',dirHandle:testDir};
+                }else{
+                  var dirHandle=await getDownloadsDirIfGranted();
+                  if(dirHandle) ctx={mode:'dir',dirHandle:dirHandle};
+                  else if(preferSavePickerMode()||window.showSaveFilePicker) ctx={mode:'file',dirHandle:null};
+                }
+                var links=document.querySelectorAll('li.file-row a.file.vc-dl[href^="/file/"]');
+                for(var i=0;i<links.length;i++){
+                  if(gen!==vcRefreshGen) return;
+                  var el=links[i];
+                  var row=el.closest('li.file-row');
+                  if(!row) continue;
+                  var label=el.getAttribute('data-filename')||'file';
+                  var fileTotal=parseInt(el.getAttribute('data-plain-length')||'0',10)||null;
+                  row.querySelectorAll('.vc-resume-banner').forEach(function(b){b.remove();});
+                  row.classList.remove('vc-has-partial','vc-on-disk');
+                  if(!ctx) continue;
+                  var disk=await probeDiskState(ctx,label,fileTotal);
+                  if(gen!==vcRefreshGen) return;
+                  if(disk.kind==='complete'){
+                    row.classList.add('vc-on-disk');
+                    continue;
+                  }
+                  if(disk.kind!=='partial'&&disk.kind!=='partial_complete'){
+                    if(ctx.mode==='file'&&vcResumeNeeded(label)&&
+                        (disk.kind==='none'||disk.kind==='stale_partial')){
+                      any=true;
+                      row.classList.add('vc-has-partial');
+                      var hintBanner=document.createElement('div');
+                      hintBanner.className='vc-resume-banner';
+                      hintBanner.appendChild(document.createTextNode(
+                        'Partial may exist in Downloads — click Resume and select the .vcpartial file'));
+                      var hintBtn=document.createElement('button');
+                      hintBtn.type='button';
+                      hintBtn.className='vc-resume-btn';
+                      hintBtn.textContent='Resume';
+                      hintBtn.setAttribute('aria-label','Resume download of '+label);
+                      hintBtn.addEventListener('click',function(ev){
+                        window.vcResumeDownload(ev,hintBtn);
+                      });
+                      hintBanner.appendChild(hintBtn);
+                      row.insertBefore(hintBanner,row.firstChild);
+                    }else if(ctx.mode==='file'&&disk.kind==='none'&&fileTotal){
+                      var locateBanner=document.createElement('div');
+                      locateBanner.className='vc-resume-banner vc-locate-banner';
+                      locateBanner.appendChild(document.createTextNode(
+                        'Already in Downloads? '));
+                      var locateBtn=document.createElement('button');
+                      locateBtn.type='button';
+                      locateBtn.className='vc-resume-btn';
+                      locateBtn.textContent='Locate on disk';
+                      locateBtn.setAttribute('aria-label','Locate '+label+' on disk');
+                      locateBtn.addEventListener('click',function(ev){
+                        window.vcLocateOnDisk(ev,locateBtn);
+                      });
+                      locateBanner.appendChild(locateBtn);
+                      row.insertBefore(locateBanner,row.firstChild);
+                    }
+                    continue;
+                  }
+                  if(disk.kind==='partial_complete'){
+                    any=true;
+                    row.classList.add('vc-has-partial');
+                    var finBanner=document.createElement('div');
+                    finBanner.className='vc-resume-banner';
+                    finBanner.appendChild(document.createTextNode(
+                      'Partial complete ('+fmtBytes(disk.size)+') — click Finish to save as .mp4'));
+                    var finBtn=document.createElement('button');
+                    finBtn.type='button';
+                    finBtn.className='vc-resume-btn';
+                    finBtn.textContent='Finish';
+                    finBtn.setAttribute('aria-label','Finish download of '+label);
+                    finBtn.addEventListener('click',function(ev){
+                      window.vcResumeDownload(ev,finBtn);
+                    });
+                    finBanner.appendChild(finBtn);
+                    row.insertBefore(finBanner,row.firstChild);
+                    continue;
+                  }
+                  if(fileTotal&&disk.size>=fileTotal) continue;
+                  any=true;
+                  row.classList.add('vc-has-partial');
+                  var banner=document.createElement('div');
+                  banner.className='vc-resume-banner';
+                  banner.appendChild(document.createTextNode('Partial on disk: '+fmtBytes(disk.size)+
+                    (fileTotal?' / '+fmtBytes(fileTotal):'')+' — click Resume to continue'));
+                  var btn=document.createElement('button');
+                  btn.type='button';
+                  btn.className='vc-resume-btn';
+                  btn.textContent='Resume';
+                  btn.setAttribute('aria-label','Resume download of '+label);
+                  btn.addEventListener('click',function(ev){
+                    window.vcResumeDownload(ev,btn);
+                  });
+                  banner.appendChild(btn);
+                  row.insertBefore(banner,row.firstChild);
+                }
+                if(gen===vcRefreshGen&&top) top.style.display=any?'block':'none';
               }
               if(document.readyState==='loading'){
-                document.addEventListener('DOMContentLoaded',vcCheckResumeHint);
+                document.addEventListener('DOMContentLoaded',vcRefreshPartialUi);
               }else{
-                vcCheckResumeHint();
+                vcRefreshPartialUi();
               }
             })();
             </script>
         """.trimIndent()
+
     }
 }

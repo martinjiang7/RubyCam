@@ -40,6 +40,7 @@
     <string name="status_remote_enabling_wifi">Turning on Wi\u2011Fi\u2026</string>
     <string name="status_remote_no_wifi">No Wi\u2011Fi connection. Join a network, then try again.</string>
     <string name="status_remote_wifi_panel">Turn on Wi\u2011Fi in Settings (opened automatically), join a network, then tap remote again.</string>
+    <string name="status_remote_port_in_use">Port 8443 is busy (often from USB debugging). Run adb reverse --remove tcp:8443 or disconnect USB, then try again.</string>
     <string name="status_remote_consumed">Sent %1$d file(s) and removed them from this phone.</string>
 
     <string name="settings_title">Settings</string>

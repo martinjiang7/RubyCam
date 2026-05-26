@@ -2,13 +2,14 @@ package com.example.voicecamera
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 
-class TransferDownloadAllCacheTest {
+class TransferHttpRangeTest {
 
     @Test
     fun parseHttpByteRange_fullFile() {
@@ -52,5 +53,21 @@ class TransferDownloadAllCacheTest {
         assertArrayEquals(byteArrayOf(3, 4, 5, 6), out.toByteArray())
         file.delete()
         dir.delete()
+    }
+
+    @Test
+    fun ifRangeMatchesEntity_tagOrAbsent() {
+        val etag = fileTransferEtag("video.mp4:1000")
+        assertEquals(true, ifRangeMatchesEntity(null, etag))
+        assertEquals(true, ifRangeMatchesEntity(etag, etag))
+        assertEquals(false, ifRangeMatchesEntity("\"vc-99999\"", etag))
+    }
+
+    @Test
+    fun fileTransferEtag_stableForFingerprint() {
+        val a = fileTransferEtag("a.mp4:42")
+        val b = fileTransferEtag("a.mp4:42")
+        assertEquals(a, b)
+        assertNotEquals(a, fileTransferEtag("b.mp4:42"))
     }
 }

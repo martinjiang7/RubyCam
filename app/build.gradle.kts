@@ -59,8 +59,8 @@ android {
         applicationId = "com.example.voicecamera"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "6.1.0"
+        versionCode = 68
+        versionName = "6.4.23"
     }
 
     signingConfigs {
@@ -101,6 +101,12 @@ android {
         viewBinding = true
     }
 
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+    }
+
     androidResources {
         noCompress += listOf("mdl", "fst", "ie", "mat", "dubm", "int", "stats")
     }
@@ -126,6 +132,7 @@ dependencies {
     implementation("org.jmdns:jmdns:3.5.9")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }
 
 configurations.matching { it.name.endsWith("RuntimeClasspathCopy") }.configureEach {

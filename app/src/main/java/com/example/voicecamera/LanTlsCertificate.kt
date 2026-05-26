@@ -17,6 +17,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.math.BigInteger
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -45,14 +46,21 @@ object LanTlsCertificate {
         }
     }
 
-    fun openServerSocket(context: Context, hostname: String, port: Int): SSLServerSocket {
+    fun openServerSocket(
+        context: Context,
+        hostname: String,
+        port: Int,
+        bindAddress: InetAddress,
+    ): SSLServerSocket {
         val keyStore = loadOrCreateKeyStore(context, hostname)
         val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
         kmf.init(keyStore, KEYSTORE_PASSWORD.toCharArray())
         val sslContext = SSLContext.getInstance("TLS")
         sslContext.init(kmf.keyManagers, null, SecureRandom())
         val factory = sslContext.serverSocketFactory as SSLServerSocketFactory
-        val socket = factory.createServerSocket(port) as SSLServerSocket
+        val socket = factory.createServerSocket() as SSLServerSocket
+        socket.reuseAddress = true
+        socket.bind(InetSocketAddress(bindAddress, port))
         socket.enabledProtocols = socket.supportedProtocols.filter { !it.contains("SSL") }.toTypedArray()
         return socket
     }
