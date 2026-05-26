@@ -80,7 +80,12 @@ class RemoteTransferManager(
     private var lastSessionFailedAuthAttempts: Int = 0
     /** True if we turned the Wi-Fi radio on at session start (off again in [restoreWifiRadioIfNeeded]). */
     private var wifiRadioWasOffBeforeSession = false
-    @Volatile private var startCancelled = false
+    /**
+     * When non-null, the in-flight LAN start handshake is valid **only for this identity**.
+     * [stop]/[stopInternal] clear it so Wi-Fi waits and main-thread continuations abandon safely;
+     * a new [start] replaces it without racing a previous attempt that reset a shared boolean.
+     */
+    @Volatile private var activeStartToken: Any? = null
     @Volatile private var startInFlight = false
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "vc-remote-wifi").apply { isDaemon = true }
@@ -98,22 +103,18 @@ class RemoteTransferManager(
             state.get()?.let { listener(Event.Started(it)) }
             return
         }
+        lateinit var sessionToken: Any
         synchronized(this) {
             if (startInFlight) return
-            startCancelled = false
+            sessionToken = Any()
+            activeStartToken = sessionToken
             startInFlight = true
         }
         worker.execute {
-            if (startCancelled) {
-                finishStartAttempt()
-                return@execute
-            }
-            val ip = ensureWifiAndPickIpv4(listener) ?: return@execute
-            if (startCancelled) {
-                finishStartAttempt()
-                return@execute
-            }
-            mainHandler.post { startServerAfterWifiReady(ip, listener) }
+            if (startAttemptStale(sessionToken)) return@execute
+            val ip = ensureWifiAndPickIpv4(listener, sessionToken) ?: return@execute
+            if (startAttemptStale(sessionToken)) return@execute
+            mainHandler.post { startServerAfterWifiReady(ip, listener, sessionToken) }
         }
     }
 
@@ -123,11 +124,12 @@ class RemoteTransferManager(
         }
     }
 
-    private fun startServerAfterWifiReady(ip: String, listener: (Event) -> Unit) {
-        if (startCancelled) {
-            finishStartAttempt()
-            return
-        }
+    /** True if [sessionToken] is no longer the active start attempt ([stop] or a newer [start]). */
+    private fun startAttemptStale(sessionToken: Any): Boolean =
+        activeStartToken !== sessionToken
+
+    private fun startServerAfterWifiReady(ip: String, listener: (Event) -> Unit, sessionToken: Any) {
+        if (startAttemptStale(sessionToken)) return
         if (isActive()) {
             finishStartAttempt()
             state.get()?.let { listener(Event.Started(it)) }
@@ -180,10 +182,12 @@ class RemoteTransferManager(
                 } else {
                     "server error: ${e.message}"
                 }
-            listener(Event.Failed(reason))
+            if (!startAttemptStale(sessionToken)) {
+                listener(Event.Failed(reason))
+            }
             return
         }
-        if (startCancelled) {
+        if (startAttemptStale(sessionToken)) {
             try {
                 server?.stop()
             } catch (_: Throwable) {
@@ -195,7 +199,6 @@ class RemoteTransferManager(
             }
             mdnsAdvertiser = null
             restoreWifiRadioIfNeeded()
-            finishStartAttempt()
             return
         }
         val info =
@@ -216,12 +219,13 @@ class RemoteTransferManager(
      * Ensures Wi-Fi is usable and returns an IPv4 on wlan*, or `null` after posting [Event.Failed].
      * May turn the radio on (API 28-) and wait for DHCP.
      */
-    private fun ensureWifiAndPickIpv4(listener: (Event) -> Unit): String? {
+    private fun ensureWifiAndPickIpv4(listener: (Event) -> Unit, sessionToken: Any): String? {
         pickWifiIpv4()?.let { return it }
 
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         if (wm == null) {
             mainHandler.post {
+                if (startAttemptStale(sessionToken)) return@post
                 finishStartAttempt()
                 listener(Event.Failed(REASON_NO_WIFI))
             }
@@ -237,6 +241,7 @@ class RemoteTransferManager(
                 }
             if (!enabled) {
                 mainHandler.post {
+                    if (startAttemptStale(sessionToken)) return@post
                     openWifiSettingsPanel()
                     finishStartAttempt()
                     listener(Event.Failed(REASON_WIFI_PANEL))
@@ -247,15 +252,16 @@ class RemoteTransferManager(
             Log.i(TAG, "Wi-Fi radio enabled for remote session")
         }
 
-        if (startCancelled) return null
+        if (startAttemptStale(sessionToken)) return null
 
-        val ip = waitForWifiIpv4(WIFI_CONNECT_WAIT_MS)
+        val ip = waitForWifiIpv4(WIFI_CONNECT_WAIT_MS, sessionToken)
         if (ip != null) return ip
 
-        if (startCancelled) return null
+        if (startAttemptStale(sessionToken)) return null
 
         restoreWifiRadioIfNeeded()
         mainHandler.post {
+            if (startAttemptStale(sessionToken)) return@post
             finishStartAttempt()
             listener(Event.Failed(REASON_NO_WIFI))
         }
@@ -362,10 +368,10 @@ class RemoteTransferManager(
         return result.get()
     }
 
-    private fun waitForWifiIpv4(timeoutMs: Long): String? {
+    private fun waitForWifiIpv4(timeoutMs: Long, sessionToken: Any): String? {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            if (startCancelled) return null
+            if (startAttemptStale(sessionToken)) return null
             pickWifiIpv4()?.let { return it }
             try {
                 Thread.sleep(400)
@@ -388,12 +394,11 @@ class RemoteTransferManager(
     }
 
     fun stop() {
-        startCancelled = true
         stopInternal(emitListener = null)
     }
 
     private fun stopInternal(emitListener: Event?) {
-        startCancelled = true
+        activeStartToken = null
         try { idleScheduler?.shutdownNow() } catch (_: Throwable) { /* ignore */ }
         idleScheduler = null
         lastSessionFailedAuthAttempts = server?.totalFailedAuthAttempts ?: lastSessionFailedAuthAttempts
@@ -504,7 +509,7 @@ class FileHttpServer(
 
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
-    private val workers: ExecutorService = Executors.newFixedThreadPool(4)
+    private val workers: ExecutorService = Executors.newFixedThreadPool(CLIENT_HANDLING_THREADS)
     private val activeClients = ConcurrentHashMap.newKeySet<Socket>()
     @Volatile private var running = false
 
@@ -555,6 +560,11 @@ class FileHttpServer(
             while (running && !ss.isClosed) {
                 try {
                     val client = ss.accept()
+                    try {
+                        client.keepAlive = true
+                    } catch (_: Throwable) {
+                        // ignore unsupported / closed
+                    }
                     workers.execute { handleClient(client) }
                 } catch (_: IOException) {
                     // socket closed → exit loop
@@ -970,7 +980,8 @@ class FileHttpServer(
             respondHeaders(client, status, statusMsg, bodyLen, extraHeaders)
             return
         }
-        if (bodyStart >= total) {
+        // Empty files: bodyStart == 0 && total == 0 is valid (200 + 0 bytes), not unsatisfiable range.
+        if (total > 0L && bodyStart >= total) {
             respond(client, 416, "Range Not Satisfiable", "text/plain; charset=utf-8", "Range beyond file.".toByteArray())
             return
         }
@@ -979,20 +990,39 @@ class FileHttpServer(
             return
         }
         try {
-            client.soTimeout = 0
+            client.soTimeout = STREAM_SOCKET_READ_TIMEOUT_MS
             client.getOutputStream().use { rawOut ->
                 val buffered = java.io.BufferedOutputStream(rawOut, 8192)
                 writeResponseHeaders(buffered, status, statusMsg, bodyLen, extraHeaders)
-                fileCache.streamPlain(
-                    item,
-                    buffered,
-                    HttpByteRange(bodyStart, bodyEnd),
-                ) { running }
+                if (total > 0L) {
+                    fileCache.streamPlain(
+                        item,
+                        buffered,
+                        HttpByteRange(bodyStart, bodyEnd),
+                    ) { running }
+                }
                 buffered.flush()
                 rawOut.flush()
             }
         } catch (e: Throwable) {
             Log.w(TAG, "file transfer aborted: ${e.message}")
+        }
+    }
+
+    /**
+     * Zip entries cannot share paths; callers may theoretically pass duplicate display names.
+     * Appends _2, _3, … before the extension (if any) until unique.
+     */
+    private fun uniqueZipEntryName(original: String, used: MutableSet<String>): String {
+        if (used.add(original)) return original
+        val dot = original.lastIndexOf('.')
+        val base = if (dot > 0) original.substring(0, dot) else original
+        val ext = if (dot > 0) original.substring(dot) else ""
+        var counter = 1
+        while (true) {
+            val candidate = "${base}_${counter}${ext}"
+            if (used.add(candidate)) return candidate
+            counter++
         }
     }
 
@@ -1017,7 +1047,7 @@ class FileHttpServer(
             return
         }
         try {
-            client.soTimeout = 0
+            client.soTimeout = STREAM_SOCKET_READ_TIMEOUT_MS
             client.getOutputStream().use { rawOut ->
                 val buffered = java.io.BufferedOutputStream(rawOut, 8192)
                 val headers = linkedMapOf<String, String>(
@@ -1028,9 +1058,11 @@ class FileHttpServer(
                 )
                 writeResponseHeaders(buffered, 200, "OK", -1L, headers)
                 ZipOutputStream(buffered).use { zos ->
+                    val usedZipNames = mutableSetOf<String>()
                     for (item in files) {
                         if (!running) throw IOException("server stopped")
-                        zos.putNextEntry(ZipEntry(item.displayName))
+                        val entryName = uniqueZipEntryName(item.displayName, usedZipNames)
+                        zos.putNextEntry(ZipEntry(entryName))
                         VoiceCameraMedia.openInputStream(context, item)?.use { input ->
                             copyWithAbortCheck(input, zos, shouldContinue = { running })
                         } ?: Log.w(TAG, "zip skip unreadable: ${item.displayName}")
@@ -1058,8 +1090,12 @@ class FileHttpServer(
             respond(client, 400, "Bad Request", "text/plain; charset=utf-8", "Bad name".toByteArray())
             return
         }
-        listMedia().find { it.displayName == name }
-        fileCache.clear(name)
+        val item = listMedia().find { it.displayName == name }
+        if (item == null) {
+            respond(client, 404, "Not Found", "text/plain; charset=utf-8", "Not found".toByteArray())
+            return
+        }
+        fileCache.clearItem(item)
         Log.i(TAG, "transfer cache cleared for $name after client complete")
         respond(client, 200, "OK", "application/json; charset=utf-8", """{"ok":true}""".toByteArray())
     }
@@ -1085,7 +1121,7 @@ class FileHttpServer(
             respond(client, 500, "Internal Server Error", "text/plain; charset=utf-8", "Delete failed".toByteArray())
             return
         }
-        fileCache.clear(name)
+        fileCache.clearItem(item)
         downloadAllSession?.let { session ->
             if (session.files.any { it.displayName == name }) {
                 downloadAllSession = null
@@ -1193,15 +1229,23 @@ class FileHttpServer(
     private fun htmlEscape(s: String): String =
         s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
+    /** SI base-1000 human sizes, aligned with Ubuntu Files (GLib g_format_size). */
     private fun formatBytes(bytes: Long): String = when {
-        bytes < 1024L -> "$bytes B"
-        bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
-        bytes < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0)
-        else -> String.format(Locale.US, "%.2f GB", bytes / 1024.0 / 1024.0 / 1024.0)
+        bytes < 1000L -> if (bytes == 1L) "1 byte" else "$bytes bytes"
+        bytes < 1_000_000L -> String.format(Locale.US, "%.1f kB", bytes / 1000.0)
+        bytes < 1_000_000_000L -> String.format(Locale.US, "%.1f MB", bytes / 1_000_000.0)
+        else -> String.format(Locale.US, "%.1f GB", bytes / 1_000_000_000.0)
     }
 
     companion object {
         private const val TAG = "FileHttpServer"
+        /**
+         * Concurrent client handler threads; small pools lock the server when downloads stall
+         * (browser pause / slow ACK). Socket read timeout does not unblock stuck writes.
+         */
+        private const val CLIENT_HANDLING_THREADS = 12
+        /** Best-effort: applies to blocking *reads*, not stalled writes — see JDK [java.net.Socket.setSoTimeout]. */
+        private const val STREAM_SOCKET_READ_TIMEOUT_MS = 300_000
         private const val SESSION_COOKIE = "vc_session"
         /** After this many *consecutive* wrong-PIN requests the server triggers a hard lockout. */
         const val DEFAULT_MAX_AUTH_FAILURES = 10
@@ -1221,10 +1265,12 @@ class FileHttpServer(
                 if(!barEl)barEl=document.getElementById('vc-dl-bar');
               }
               function fmtBytes(n){
-                if(n<1024)return n+' B';
-                if(n<1048576)return (n/1024).toFixed(1)+' KB';
-                if(n<1073741824)return (n/1024/1024).toFixed(1)+' MB';
-                return (n/1024/1024/1024).toFixed(2)+' GB';
+                var x=Math.round(Number(n));
+                if(!isFinite(x))x=0;
+                if(x<1000)return x===1?'1 byte':x+' bytes';
+                if(x<1000000)return (x/1000).toFixed(1)+' kB';
+                if(x<1000000000)return (x/1000000).toFixed(1)+' MB';
+                return (x/1000000000).toFixed(1)+' GB';
               }
               function vcStatus(msg){vcEl();if(statusEl)statusEl.textContent=msg||'';}
               function vcClearProgress(){
@@ -1376,6 +1422,53 @@ class FileHttpServer(
               function vcResumeNeeded(finalFilename){
                 try{return localStorage.getItem(vcResumeKey(finalFilename))==='1';}catch(e){return false;}
               }
+              function vcPinnedOnDiskKey(finalFilename){
+                return 'vc_pin_on_disk:'+(finalFilename||'download');
+              }
+              function vcPinOnDisk(finalFilename,expectedTotal){
+                if(!finalFilename) return;
+                try{
+                  sessionStorage.setItem(vcPinnedOnDiskKey(finalFilename),JSON.stringify({total:expectedTotal||0,t:Date.now()}));
+                }catch(e){}
+              }
+              function vcUnpinOnDisk(finalFilename){
+                try{sessionStorage.removeItem(vcPinnedOnDiskKey(finalFilename));}catch(e){}
+              }
+              function vcReadPinnedOnDisk(finalFilename){
+                try{
+                  var raw=sessionStorage.getItem(vcPinnedOnDiskKey(finalFilename));
+                  if(!raw) return null;
+                  var o=JSON.parse(raw);
+                  if(!o||typeof o.total!=='number') return null;
+                  return o;
+                }catch(e){return null;}
+              }
+              function vcPinnedOnDiskActive(finalFilename,fileTotal){
+                var p=vcReadPinnedOnDisk(finalFilename);
+                if(!p) return false;
+                if(fileTotal&&p.total!==fileTotal) return false;
+                return true;
+              }
+              function vcPickBasename(fn){
+                if(!fn) return '';
+                var s=(''+fn).replace(/\\/g,'/');
+                var i=s.lastIndexOf('/');
+                return i>=0?s.slice(i+1):s;
+              }
+              function vcNormalizePickName(fn){
+                if(!fn) return '';
+                try{return vcPickBasename(fn).normalize('NFC');}catch(e){return vcPickBasename(fn);}
+              }
+              function vcPickNameMatchesListed(picked,listed){
+                if(!picked&&!listed) return true;
+                var a=vcNormalizePickName(picked);
+                var b=vcNormalizePickName(listed);
+                if(a===b) return true;
+                try{
+                  if(a.toLowerCase()===b.toLowerCase()) return true;
+                }catch(te){}
+                return false;
+              }
               function vcFinalCacheKey(finalFilename){
                 return 'vc_final:'+(finalFilename||'download');
               }
@@ -1519,7 +1612,6 @@ class FileHttpServer(
                 if(!verified2.ok){
                   throw vcErr('stale_handle','Partial file no longer accessible on disk.');
                 }
-                if(verified2.size<=0) throw new Error('Partial file on disk is empty.');
                 return {handle:verified2.handle,bytesWritten:verified2.size,tempName:useTemp};
               }
               async function resolveDiskContext(){
@@ -1666,11 +1758,36 @@ class FileHttpServer(
                     vcClearFinalCache(finalFilename);
                   }else if(finalV.reason==='denied'){
                     if(partState) return partState;
+                    var cachedDenied=vcReadFinalCache(finalFilename);
+                    if(cachedDenied&&expectedTotal&&cachedDenied.size===expectedTotal){
+                      return {kind:'complete_unverified',finalFilename:finalFilename};
+                    }
+                    return {kind:'complete_unverified',finalFilename:finalFilename};
+                  }else if(finalV.reason==='prompt'){
+                    if(partState&&(partState.kind==='partial'||partState.kind==='partial_complete')){
+                      return partState;
+                    }
+                    var cachedPrompt=vcReadFinalCache(finalFilename);
+                    if(cachedPrompt&&expectedTotal&&cachedPrompt.size===expectedTotal){
+                      return {kind:'complete_unverified',finalFilename:finalFilename};
+                    }
                     return {kind:'complete_unverified',finalFilename:finalFilename};
                   }
                 }
                 if(partState) return partState;
                 return {kind:'none'};
+              }
+              function markFileRowOnDisk(row){
+                if(!row) return;
+                row.querySelectorAll('.vc-resume-banner').forEach(function(b){b.remove();});
+                row.classList.remove('vc-has-partial');
+                row.classList.add('vc-on-disk');
+              }
+              async function clearPartialStateForFinal(finalFilename){
+                var tempName=tempFilename(finalFilename);
+                await idbDel(META_FILE_PARTIAL_PREFIX+tempName);
+                await clearFinalPending(finalFilename);
+                vcClearResumeNeeded(finalFilename);
               }
               async function openExistingFinalHandle(finalFilename,expectedTotal,options){
                 if(!window.showOpenFilePicker||!expectedTotal) return null;
@@ -1682,14 +1799,24 @@ class FileHttpServer(
                   var opened=handles[0];
                   if(!opened) return null;
                   var existing=await opened.getFile();
-                  if(existing.name&&finalFilename&&existing.name!==finalFilename){
-                    return null;
+                  var nm=existing.name||'';
+                  var nameOk=vcPickNameMatchesListed(nm,finalFilename||'');
+                  if(!nameOk){
+                    if(existing.size===expectedTotal){
+                      if(!confirm('Selected file "'+nm+'" does not exactly match "'+finalFilename+'" but the size matches. Use this file?')){
+                        return null;
+                      }
+                    }else{
+                      alert('Locate is for THIS row only.\nListed file: '+finalFilename+' ('+fmtBytes(expectedTotal)+')\nSelected: '+nm+' ('+fmtBytes(existing.size)+')\n\nDifferent names usually mean different videos. Scroll to the row for "'+nm+'" and click Locate beside that name, OR pick '+finalFilename+' from disk.');
+                      return null;
+                    }
                   }
                   if(existing.size!==expectedTotal){
                     if(options.offerReplace&&confirm('Selected file size ('+fmtBytes(existing.size)+') differs from expected ('+fmtBytes(expectedTotal)+'). Replace with a fresh download?')){
                       await storeFileHandle(META_FILE_FINAL_PREFIX+finalFilename,opened);
+                      await clearPartialStateForFinal(finalFilename);
                       vcClearFinalCache(finalFilename);
-                      vcClearResumeNeeded(finalFilename);
+                      vcPinOnDisk(finalFilename,expectedTotal);
                       return {kind:'replace',handle:opened,finalFilename:finalFilename};
                     }
                     alert('Selected file size ('+fmtBytes(existing.size)+') does not match expected ('+fmtBytes(expectedTotal)+').');
@@ -1697,7 +1824,8 @@ class FileHttpServer(
                   }
                   await storeFileHandle(META_FILE_FINAL_PREFIX+finalFilename,opened);
                   vcWriteFinalCache(finalFilename,existing.size);
-                  vcClearResumeNeeded(finalFilename);
+                  await clearPartialStateForFinal(finalFilename);
+                  vcPinOnDisk(finalFilename,expectedTotal);
                   return {kind:'complete',size:existing.size,finalFilename:finalFilename};
                 }catch(e){
                   if(e&&e.name==='AbortError') return null;
@@ -1876,9 +2004,16 @@ class FileHttpServer(
                       await storeFileHandle(META_FILE_PARTIAL_PREFIX+tempName,opened);
                       return opened;
                     }
+                    if(!confirm('Selected partial file is empty.\n\nIf it was recreated or wiped, tap OK to choose where to SAVE a fresh '+tempName+' and restart the download from the beginning.')){
+                      return null;
+                    }
                   }else{
-                    return null;
+                    if(!confirm('No partial file was selected.\n\nIf your .vcpartial was deleted or gone, tap OK to start downloading again — you will pick where to SAVE a new '+tempName+'.')){
+                      return null;
+                    }
                   }
+                  try{await idbDel(META_FILE_PARTIAL_PREFIX+tempName);}catch(d0){}
+                  vcClearResumeNeeded(finalFilename);
                 }
                 var picked=await pickPartialSaveHandle(tempName,finalFilename,startIn);
                 if(!picked) return null;
@@ -2366,6 +2501,7 @@ class FileHttpServer(
                     return false;
                   }
                   if(disk.kind==='wrong_final'){
+                    vcUnpinOnDisk(name);
                     vcClearFinalCache(name);
                     var retryProbe=await probeDiskState(ctx,name,total);
                     if(retryProbe.kind==='partial'||retryProbe.kind==='partial_complete'){
@@ -2382,6 +2518,7 @@ class FileHttpServer(
                     vcStatus('If already downloaded, select the existing file (Cancel to download again).');
                     var openedFinal=await openExistingFinalHandle(name,total,{offerReplace:true});
                     if(openedFinal&&openedFinal.kind==='complete'){
+                      vcPinOnDisk(name,total);
                       vcStatus('Already on disk: '+(openedFinal.finalFilename||name));
                       vcRefreshPartialUi();
                       return false;
@@ -2421,17 +2558,20 @@ class FileHttpServer(
                     statusMsg+=' Final file saved via browser download (check your Downloads folder).';
                   }
                   vcStatus(statusMsg);
+                  if(total) vcPinOnDisk(name,total);
                   vcRefreshPartialUi();
                   setTimeout(function(){location.assign('/');},200);
                 }catch(e){
                   console.error('vcDownload',e);
                   var msg=(e&&e.message)?e.message:String(e);
                   if(e&&e.vcCode==='truncated'){
+                    vcUnpinOnDisk(name);
                     vcMarkResumeNeeded(name);
                     vcStatus('Interrupted — click Download again to resume from disk.');
                     vcRefreshPartialUi();
                     alert('Download interrupted: '+msg+'\n\nClick Download again to resume from the .vcpartial file in Downloads.');
                   }else if(e&&e.vcCode==='stale_handle'){
+                    vcUnpinOnDisk(name);
                     var staleTemp=tempFilename(name);
                     await idbDel(META_FILE_PARTIAL_PREFIX+staleTemp);
                     vcMarkResumeNeeded(name);
@@ -2548,11 +2688,13 @@ class FileHttpServer(
                 }
                 vcClearProgress();
                 try{
-                  vcStatus('Select the existing file in Downloads.');
+                  vcStatus('Open the file that matches this row: '+name);
                   var opened=await openExistingFinalHandle(name,total,{offerReplace:false});
                   if(opened&&opened.kind==='complete'){
+                    markFileRowOnDisk(row);
                     vcStatus('Already on disk: '+(opened.finalFilename||name));
-                    vcRefreshPartialUi();
+                  }else if(opened===null){
+                    vcStatus('File not recognized — name and size must match the list.');
                   }else{
                     vcStatus('');
                   }
@@ -2576,19 +2718,35 @@ class FileHttpServer(
                   else if(preferSavePickerMode()||window.showSaveFilePicker) ctx={mode:'file',dirHandle:null};
                 }
                 var links=document.querySelectorAll('li.file-row a.file.vc-dl[href^="/file/"]');
-                for(var i=0;i<links.length;i++){
+                for(let il=0;il<links.length;il++){
                   if(gen!==vcRefreshGen) return;
-                  var el=links[i];
-                  var row=el.closest('li.file-row');
+                  let el=links[il];
+                  let row=el.closest('li.file-row');
                   if(!row) continue;
-                  var label=el.getAttribute('data-filename')||'file';
-                  var fileTotal=parseInt(el.getAttribute('data-plain-length')||'0',10)||null;
+                  let label=el.getAttribute('data-filename')||'file';
+                  let fileTotal=parseInt(el.getAttribute('data-plain-length')||'0',10)||null;
                   row.querySelectorAll('.vc-resume-banner').forEach(function(b){b.remove();});
                   row.classList.remove('vc-has-partial','vc-on-disk');
                   if(!ctx) continue;
                   var disk=await probeDiskState(ctx,label,fileTotal);
                   if(gen!==vcRefreshGen) return;
+                  if(disk.kind==='none'){
+                    vcUnpinOnDisk(label);
+                  }
                   if(disk.kind==='complete'){
+                    vcUnpinOnDisk(label);
+                    row.classList.add('vc-on-disk');
+                    continue;
+                  }
+                  if(disk.kind==='wrong_final'){
+                    vcUnpinOnDisk(label);
+                  }
+                  let hasActivePartial=disk.kind==='partial'||disk.kind==='partial_complete';
+                  let hasStale=disk.kind==='stale_partial';
+                  if(hasActivePartial||hasStale){
+                    vcUnpinOnDisk(label);
+                  }
+                  if(vcPinnedOnDiskActive(label,fileTotal)&&disk.kind!=='wrong_final'&&disk.kind!=='none'&&!hasActivePartial&&!hasStale){
                     row.classList.add('vc-on-disk');
                     continue;
                   }
@@ -2597,11 +2755,11 @@ class FileHttpServer(
                         (disk.kind==='none'||disk.kind==='stale_partial')){
                       any=true;
                       row.classList.add('vc-has-partial');
-                      var hintBanner=document.createElement('div');
+                      let hintBanner=document.createElement('div');
                       hintBanner.className='vc-resume-banner';
                       hintBanner.appendChild(document.createTextNode(
                         'Partial may exist in Downloads — click Resume and select the .vcpartial file'));
-                      var hintBtn=document.createElement('button');
+                      let hintBtn=document.createElement('button');
                       hintBtn.type='button';
                       hintBtn.className='vc-resume-btn';
                       hintBtn.textContent='Resume';
@@ -2612,11 +2770,11 @@ class FileHttpServer(
                       hintBanner.appendChild(hintBtn);
                       row.insertBefore(hintBanner,row.firstChild);
                     }else if(ctx.mode==='file'&&disk.kind==='none'&&fileTotal){
-                      var locateBanner=document.createElement('div');
+                      let locateBanner=document.createElement('div');
                       locateBanner.className='vc-resume-banner vc-locate-banner';
                       locateBanner.appendChild(document.createTextNode(
-                        'Already in Downloads? '));
-                      var locateBtn=document.createElement('button');
+                        'Have '+label+' saved on this PC? '));
+                      let locateBtn=document.createElement('button');
                       locateBtn.type='button';
                       locateBtn.className='vc-resume-btn';
                       locateBtn.textContent='Locate on disk';
@@ -2632,11 +2790,11 @@ class FileHttpServer(
                   if(disk.kind==='partial_complete'){
                     any=true;
                     row.classList.add('vc-has-partial');
-                    var finBanner=document.createElement('div');
+                    let finBanner=document.createElement('div');
                     finBanner.className='vc-resume-banner';
                     finBanner.appendChild(document.createTextNode(
                       'Partial complete ('+fmtBytes(disk.size)+') — click Finish to save as .mp4'));
-                    var finBtn=document.createElement('button');
+                    let finBtn=document.createElement('button');
                     finBtn.type='button';
                     finBtn.className='vc-resume-btn';
                     finBtn.textContent='Finish';
@@ -2651,11 +2809,11 @@ class FileHttpServer(
                   if(fileTotal&&disk.size>=fileTotal) continue;
                   any=true;
                   row.classList.add('vc-has-partial');
-                  var banner=document.createElement('div');
+                  let banner=document.createElement('div');
                   banner.className='vc-resume-banner';
                   banner.appendChild(document.createTextNode('Partial on disk: '+fmtBytes(disk.size)+
                     (fileTotal?' / '+fmtBytes(fileTotal):'')+' — click Resume to continue'));
-                  var btn=document.createElement('button');
+                  let btn=document.createElement('button');
                   btn.type='button';
                   btn.className='vc-resume-btn';
                   btn.textContent='Resume';

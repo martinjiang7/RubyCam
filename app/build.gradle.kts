@@ -59,8 +59,8 @@ android {
         applicationId = "com.example.voicecamera"
         minSdk = 26
         targetSdk = 35
-        versionCode = 68
-        versionName = "6.4.23"
+        versionCode = 77
+        versionName = "6.4.32"
     }
 
     signingConfigs {

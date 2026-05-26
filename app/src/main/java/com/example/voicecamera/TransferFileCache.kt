@@ -36,7 +36,18 @@ class TransferFileCache(
     )
 
     private val entries = ConcurrentHashMap<String, Entry>()
-    private val buildLocks = ConcurrentHashMap<String, Any>()
+
+    /**
+     * Fixed striping avoids an unbounded per-filename mutex map while serializing conflicting work
+     * on the same [RemoteMediaFile.displayName] (partial cache mutations + coherent reads).
+     */
+    private val streamStripes = Array(STREAM_STRIPE_COUNT) { Any() }
+
+    private fun streamStripeFor(displayName: String): Any {
+        var h = displayName.hashCode()
+        if (h == 0) h = 946_771 // avoid bucket 0 hot-spot collapse
+        return streamStripes[(h and Int.MAX_VALUE) % streamStripes.size]
+    }
 
     fun meta(item: RemoteMediaFile): FileMeta {
         val plainLength = VoiceCameraMedia.contentLength(item)
@@ -97,40 +108,93 @@ class TransferFileCache(
         shouldContinue: () -> Boolean = { true },
     ): FileMeta {
         val fp = fingerprint(item)
-        val lock = buildLocks.getOrPut(item.displayName) { Any() }
-        synchronized(lock) {
-            val plainLength = VoiceCameraMedia.contentLength(item)
+        val stripe = streamStripeFor(item.displayName)
+        val plainLength = VoiceCameraMedia.contentLength(item)
+
+        // Complete cache hits: snapshot path under stripe, stream without holding the lock.
+        var completeFile: File? = null
+        synchronized(stripe) {
+            val partProbe = cacheFileFor(item, fp)
+            invalidateStaleCacheFile(item, partProbe, fp)
+            cached(item)?.let { entry ->
+                if (entry.partFile.isFile && entry.partFile.length() == plainLength) {
+                    completeFile = entry.partFile
+                }
+            }
+        }
+        completeFile?.let {
+            copyFileRange(it, output, byteRange, shouldContinue)
+            return fileMeta(item, plainLength, cacheComplete = true)
+        }
+
+        // Range starts beyond what is on disk: stream from MediaStore only (parallel with cache builders).
+        var suffixOnlyRange: HttpByteRange? = null
+        synchronized(stripe) {
             val partFile = cacheFileFor(item, fp)
             invalidateStaleCacheFile(item, partFile, fp)
 
             cached(item)?.let { entry ->
-                copyFileRange(entry.partFile, output, byteRange, shouldContinue)
-                return fileMeta(item, plainLength, cacheComplete = true)
+                if (entry.partFile.isFile && entry.partFile.length() == plainLength) {
+                    completeFile = entry.partFile
+                    return@synchronized
+                }
             }
 
+            val pl = VoiceCameraMedia.contentLength(item)
             var cachedLen = if (partFile.isFile) partFile.length() else 0L
 
-            // Fresh download from byte 0 — drop incomplete partial.
-            if (byteRange.start == 0L && cachedLen in 1 until plainLength) {
+            if (byteRange.start == 0L && cachedLen in 1 until pl) {
                 partFile.delete()
                 entries.remove(item.displayName)
                 cachedLen = 0L
             }
 
-            if (byteRange.start >= plainLength) {
-                throw IOException("range beyond file: ${byteRange.start} >= $plainLength")
+            if (byteRange.start >= pl) {
+                throw IOException("range beyond file: ${byteRange.start} >= $pl")
+            }
+
+            if (byteRange.start > cachedLen) {
+                suffixOnlyRange = byteRange
+            }
+        }
+        completeFile?.let {
+            copyFileRange(it, output, byteRange, shouldContinue)
+            return fileMeta(item, plainLength, cacheComplete = true)
+        }
+        suffixOnlyRange?.let { r ->
+            streamPlainSuffixOnly(item, output, r, shouldContinue)
+            return fileMeta(item, plainLength, cacheComplete = false)
+        }
+
+        var racedCompleteOutsideLock: File? = null
+
+        fun transferUnderStripeWithoutCompleteHit(): FileMeta {
+            val pl = VoiceCameraMedia.contentLength(item)
+            val partFile = cacheFileFor(item, fp)
+            invalidateStaleCacheFile(item, partFile, fp)
+
+            var cachedLen = if (partFile.isFile) partFile.length() else 0L
+
+            if (byteRange.start == 0L && cachedLen in 1 until pl) {
+                partFile.delete()
+                entries.remove(item.displayName)
+                cachedLen = 0L
+            }
+
+            if (byteRange.start >= pl) {
+                throw IOException("range beyond file: ${byteRange.start} >= $pl")
             }
 
             if (byteRange.start > cachedLen) {
                 streamPlainSuffixOnly(item, output, byteRange, shouldContinue)
-                return fileMeta(item, plainLength, cacheComplete = false)
+                return fileMeta(item, pl, cacheComplete = false)
             }
 
             if (cachedLen > 0L && byteRange.start < cachedLen) {
                 val fromCacheEnd = minOf(byteRange.endInclusive, cachedLen - 1)
                 copyFileRange(partFile, output, HttpByteRange(byteRange.start, fromCacheEnd), shouldContinue)
                 if (byteRange.endInclusive < cachedLen) {
-                    return fileMeta(item, plainLength, cacheComplete = false)
+                    return fileMeta(item, pl, cacheComplete = false)
                 }
             }
 
@@ -147,19 +211,39 @@ class TransferFileCache(
                     )
             }
 
-            if (cachedLen == plainLength) {
+            if (cachedLen == pl) {
                 entries[item.displayName] =
                     Entry(
                         partFile = partFile,
                         displayName = item.displayName,
-                        plainLength = plainLength,
+                        plainLength = pl,
                         fingerprint = fp,
                     )
-                Log.i(TAG, "file cache ready ${item.displayName} bytes=$plainLength")
-                return fileMeta(item, plainLength, cacheComplete = true)
+                Log.i(TAG, "file cache ready ${item.displayName} bytes=$pl")
+                return fileMeta(item, pl, cacheComplete = true)
             }
-            return fileMeta(item, plainLength, cacheComplete = false)
+            return fileMeta(item, pl, cacheComplete = false)
         }
+
+        val metaAfterLock: FileMeta? =
+            synchronized(stripe) {
+                val plSnap = VoiceCameraMedia.contentLength(item)
+                val partProbe = cacheFileFor(item, fp)
+                invalidateStaleCacheFile(item, partProbe, fp)
+                cached(item)?.let { entry ->
+                    if (entry.partFile.isFile && entry.partFile.length() == plSnap) {
+                        racedCompleteOutsideLock = entry.partFile
+                        return@synchronized null
+                    }
+                }
+                transferUnderStripeWithoutCompleteHit()
+            }
+
+        racedCompleteOutsideLock?.let {
+            copyFileRange(it, output, byteRange, shouldContinue)
+            return fileMeta(item, VoiceCameraMedia.contentLength(item), cacheComplete = true)
+        }
+        return metaAfterLock!!
     }
 
     /** Clears in-memory index only; on-disk partial caches are kept for resume. */
@@ -167,19 +251,22 @@ class TransferFileCache(
         entries.clear()
     }
 
-    fun clear(displayName: String? = null) {
-        if (displayName == null) {
-            for (entry in entries.values) {
-                entry.deleteFiles()
-            }
-            entries.clear()
-            cacheDir.listFiles()?.forEach { it.delete() }
-            return
+    /**
+     * Clears IndexedDB-remote cache bookkeeping and the fingerprinted `.part` for this logical file.
+     * Does not wipe other caches that share the same sanitized basename (distinct fingerprints).
+     */
+    fun clearItem(item: RemoteMediaFile) {
+        val fp = fingerprint(item)
+        entries.remove(item.displayName)?.deleteFiles()
+        cacheFileFor(item, fp).takeIf { it.isFile }?.delete()
+    }
+
+    fun clearAll() {
+        for (entry in entries.values) {
+            entry.deleteFiles()
         }
-        entries.remove(displayName)?.deleteFiles()
-        val prefix = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        cacheDir.listFiles()?.filter { it.name.startsWith("$prefix-") && it.name.endsWith(".part") }
-            ?.forEach { it.delete() }
+        entries.clear()
+        cacheDir.listFiles()?.forEach { it.delete() }
     }
 
     private fun appendPlainRange(
@@ -351,6 +438,7 @@ class TransferFileCache(
 
     companion object {
         private const val TAG = "TransferFileCache"
+        private const val STREAM_STRIPE_COUNT = 32
 
         fun fingerprint(item: RemoteMediaFile): String =
             "${item.displayName}:${VoiceCameraMedia.contentLength(item)}"

@@ -8,7 +8,7 @@
 - On each Download click the browser checks the **Downloads folder** (one-time folder picker on Windows/Mac; stored as `meta:downloadsDir` in IDB).
 - Final file exists with matching size → **“Already on disk”**, no download.
 - `*.vcpartial` exists → resume from **file size on disk** (cross-browser: same path in Downloads).
-- Headless E2E uses OPFS via `?vc_e2e=1` as a test substitute for Downloads.
+- Human-readable sizes in the file list (`kB` / `MB` / `GB`) use **decimal SI** (multiples of 1000), matching **Ubuntu Files** (Nautilus), not 1024-based units. Exact byte lengths used for resume (`data-plain-length`) are unchanged.
 
 ## Linux Chrome (6.4.10+)
 
@@ -56,9 +56,11 @@ On Linux file mode the browser cannot scan Downloads automatically like Windows/
 1. **Stored final file handle** in IndexedDB (`file:final:{name}`) — verified by size on each Download click.
 2. **`vc_final:` localStorage cache** — hint only; verified via live file handle before skip. Cleared when the file is deleted.
 3. **Open file dialog** — when a stored handle exists but permission was denied (`complete_unverified`), or when a size cache hints a prior save in this browser.
-4. **Locate on disk** button (Linux file mode) — if the file is in Downloads but this browser lost its handle (e.g. site data cleared), click **Locate on disk** and select the file once; size must match.
+4. **Locate on disk** button (Linux file mode) — use it **on the same row** as the file you saved. The Open dialog must select a file whose **basename** matches that row (case-insensitive), and byte size must match. If you pick a different `VID_…` name, use **Locate** next to that file’s row instead. (VoiceCamera 6.4.27+ fixes each row’s Locate/Resume/Finish button so it no longer always targets the last file in the list.)
 
-### Resume after browser refresh (6.4.23+)
+### On-disk row vs page refresh (6.4.25+)
+
+Each load of the file list **re-probes** IndexedDB and localStorage. If Chrome has not re-granted read/write on a stored handle yet, `(on disk)` can depend on that probe. After a successful **Locate** or finished **Download**, the app records a **session pin** so the row stays `(on disk)` while the probe still agrees there is relevant state (active partial/stale resume, **`complete`** from a verified final handle/folder scan, or other non‑`none` disk state). **`(on disk)`** is intended to mean verified completion (successful size check via the stored final handle, or folder mode found the file) — **not** “cache hints complete” alone. If you delete the file on disk so the probe returns **`none`**, the session pin is dropped and **`(on disk)`** clears on refresh instead of lingering from pinned session state. When permission is **`denied` / `prompt`** and only a cached size hinted completion (**`complete_unverified`**), the row does not show **`(on disk)`** until **Locate / Download** restores a verified handle. Closing the browser tab clears the pin.
 
 After a refresh, file handles may need permission again. Click **Resume** once and wait — do not double-click. The app re-requests access to the stored `.vcpartial` handle when possible; only one file dialog should appear (Open partial, or Save partial on a fresh start).
 
