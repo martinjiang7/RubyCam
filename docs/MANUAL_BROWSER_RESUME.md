@@ -136,11 +136,14 @@ Optional:
 
 ## Test pyramid
 
+Full edge-case catalog (IDs, steps, automation status): [TEST_SPEC_EDGE_CASES.md](TEST_SPEC_EDGE_CASES.md).
+
 | Tier | Command | Validates |
 |------|---------|-----------|
 | Transport | `./scripts/test-resume-download.sh` (default) | JVM + curl Range + phone cache + headless OPFS disk E2E |
 | **Chrome acceptance** | `VC_AGENT_DISK=1 ./scripts/test-resume-download.sh` | Real Chrome resume; partial/final on disk |
 | **Chaos acceptance** | `VC_AGENT_CHAOS=1 ./scripts/test-resume-download.sh` | Multi server/PIN restart, hard refresh, stale IDB, Resume button |
+| **Edge-case backlog** | `python3 scripts/edge_case_http_tests.py …` / `browser_resume_e2e.py --backlog-tests` | Delete-on-phone, empty file, SI sizes, settings version, resume-before-reconnect (see [TEST_SPEC_EDGE_CASES.md](TEST_SPEC_EDGE_CASES.md)) |
 | **Firefox acceptance** | `./scripts/firefox_browser_resume.sh` | Firefox disk resume after server/PIN restart |
 
 ## What the chaos agent script does

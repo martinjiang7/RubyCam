@@ -698,37 +698,64 @@ async def click_download_with_save(
 
 async def opfs_partial_bytes(page: Page, file_name: str) -> int:
     temp_name = f"{file_name}.vcpartial"
-    return int(
-        await page.evaluate(
-            """async (tempName) => {
-          try {
-            const dir = await navigator.storage.getDirectory();
-            const fh = await dir.getFileHandle(tempName, { create: false });
-            return (await fh.getFile()).size;
-          } catch (e) {
-            return 0;
-          }
-        }""",
-            temp_name,
+    try:
+        return int(
+            await page.evaluate(
+                """async (tempName) => {
+              try {
+                const dir = await navigator.storage.getDirectory();
+                const fh = await dir.getFileHandle(tempName, { create: false });
+                return (await fh.getFile()).size;
+              } catch (e) {
+                return 0;
+              }
+            }""",
+                temp_name,
+            )
         )
-    )
+    except Exception as exc:
+        if _is_navigation_error(exc):
+            return -1
+        raise
 
 
 async def opfs_final_bytes(page: Page, file_name: str) -> int:
-    return int(
-        await page.evaluate(
-            """async (name) => {
-          try {
-            const dir = await navigator.storage.getDirectory();
-            const fh = await dir.getFileHandle(name, { create: false });
-            return (await fh.getFile()).size;
-          } catch (e) {
-            return 0;
-          }
-        }""",
-            file_name,
+    try:
+        return int(
+            await page.evaluate(
+                """async (name) => {
+              try {
+                const dir = await navigator.storage.getDirectory();
+                const fh = await dir.getFileHandle(name, { create: false });
+                return (await fh.getFile()).size;
+              } catch (e) {
+                return 0;
+              }
+            }""",
+                file_name,
+            )
         )
+    except Exception as exc:
+        if _is_navigation_error(exc):
+            return -1
+        raise
+
+
+def _is_navigation_error(exc: BaseException) -> bool:
+    msg = str(exc)
+    return (
+        "Execution context was destroyed" in msg
+        or "Target page, context or browser has been closed" in msg
+        or "frame was detached" in msg
     )
+
+
+async def recover_page_after_navigation(page: Page) -> None:
+    try:
+        await page.wait_for_load_state("domcontentloaded", timeout=15_000)
+    except Exception:
+        pass
+    await page.wait_for_timeout(300)
 
 
 async def wait_partial_bytes(
@@ -745,12 +772,16 @@ async def wait_partial_bytes(
             bw = partial_disk_bytes(file_name)
         else:
             bw = await opfs_partial_bytes(page, file_name)
+            if bw < 0:
+                await recover_page_after_navigation(page)
+                continue
         if bw >= min_bytes:
             return bw
         await page.wait_for_timeout(250)
     if agent_disk:
         return partial_disk_bytes(file_name)
-    return await opfs_partial_bytes(page, file_name)
+    bw = await opfs_partial_bytes(page, file_name)
+    return max(bw, 0)
 
 
 async def wait_final_bytes(
@@ -768,13 +799,20 @@ async def wait_final_bytes(
             bw = path.stat().st_size if path.is_file() else 0
         else:
             bw = await opfs_final_bytes(page, file_name)
+            if bw < 0:
+                await recover_page_after_navigation(page)
+                continue
         if bw >= min_bytes:
             return bw
         await page.wait_for_timeout(500)
     if agent_disk:
         path = Path.home() / "Downloads" / file_name
         return path.stat().st_size if path.is_file() else 0
-    return await opfs_final_bytes(page, file_name)
+    bw = await opfs_final_bytes(page, file_name)
+    if bw < 0:
+        await recover_page_after_navigation(page)
+        bw = await opfs_final_bytes(page, file_name)
+    return max(bw, 0)
 
 
 async def wait_status(page: Page, pattern: str, timeout_ms: int = 120_000) -> str:
@@ -1142,9 +1180,20 @@ async def run_browser_matrix(
 
         await page.unroute("**/file/**")
         await click_download(page, file_name)
+        try:
+            await wait_status(page, r"Saved", timeout_ms=900_000)
+        except RuntimeError:
+            pass
+        await recover_page_after_navigation(page)
         final_bw = await wait_final_bytes(page, file_name, file_size - 1024, timeout_ms=900_000)
+        if final_bw < file_size - 1024:
+            # Download may have finished during navigation before OPFS poll caught it.
+            await recover_page_after_navigation(page)
+            final_bw = await wait_final_bytes(page, file_name, file_size - 1024, timeout_ms=120_000)
 
         partial_bw = await opfs_partial_bytes(page, file_name)
+        if partial_bw < 0:
+            partial_bw = 0
         if partial_bw > 0:
             raise RuntimeError(f"{browser_name}: partial file not cleared after complete ({partial_bw} bytes)")
         if final_bw < file_size - 1024:
@@ -1217,6 +1266,44 @@ async def click_resume_if_visible(page: Page, file_name: str) -> bool:
 async def wait_file_list_ready(page: Page, file_name: str, timeout_ms: int = 60_000) -> None:
     link = page.locator(f"a.file[data-filename='{file_name}']")
     await link.first.wait_for(state="visible", timeout=timeout_ms)
+
+
+async def wait_file_rows(page: Page, min_rows: int = 1, timeout_ms: int = 60_000) -> int:
+    deadline = time.time() + timeout_ms / 1000
+    while time.time() < deadline:
+        if await page.locator("#pin").count():
+            return 0
+        rows = page.locator("li.file-row")
+        count = await rows.count()
+        if count >= min_rows:
+            return count
+        await page.wait_for_timeout(250)
+    return await page.locator("li.file-row").count()
+
+
+async def login_file_list(
+    page: Page,
+    phone: Phone,
+    base: str,
+    pin: str,
+    *,
+    e2e_opfs: bool = False,
+    agent_disk: bool = False,
+    min_rows: int = 1,
+    sample_file: str = "",
+) -> str:
+    """Login and wait for the file list; refresh PIN from phone UI if still on login."""
+    wait_phone_https_ready(base, pin)
+    await login(page, base, pin, e2e_opfs=e2e_opfs, agent_disk=agent_disk)
+    if await page.locator("#pin").count():
+        pin = phone.resolve_pin()
+        wait_phone_https_ready(base, pin)
+        await login(page, base, pin, e2e_opfs=e2e_opfs, agent_disk=agent_disk)
+    if sample_file:
+        await wait_file_list_ready(page, sample_file)
+    else:
+        await wait_file_rows(page, min_rows=min_rows)
+    return pin
 
 
 async def resume_after_server_restart(
@@ -1884,6 +1971,174 @@ async def run_cross_browser_disk_test(
         print(f"[disk-only] cross-session OK: profile A {bw_a} -> profile B {bw_b}")
 
 
+async def run_resume_before_reconnect_test(
+    phone: Phone,
+    base: str,
+    file_name: str,
+    file_size: int,
+    pin: str,
+) -> str:
+    """TC-RESUME-006: Resume while server down must not break later resume."""
+    print("[backlog] === resume before server reconnect ===")
+    held = min(3500, max(1000, file_size // 4))
+    partial_path = temp_partial_path(file_name)
+    final_path = Path.home() / "Downloads" / file_name
+    for path in (partial_path, final_path):
+        if path.is_file():
+            path.unlink()
+
+    unreachable_dialog = {"seen": False, "fatal": False}
+    mirror = DiskMirrorServer()
+    mirror.start()
+    pin_current = pin
+
+    async with async_playwright() as p:
+        browser = await launch_chrome(p, headed=True)
+        context = await browser.new_context(ignore_https_errors=True)
+        page = await context.new_page()
+
+        async def on_dialog(dialog) -> None:
+            msg = dialog.message or ""
+            print(f"[backlog] dialog: {msg[:120]}", flush=True)
+            if re.search(r"Cannot reach|unreachable|not ready", msg, re.I):
+                unreachable_dialog["seen"] = True
+            if re.search(r"Download failed", msg, re.I) and not re.search(
+                r"Cannot reach|unreachable|Interrupted", msg, re.I
+            ):
+                unreachable_dialog["fatal"] = True
+            await dialog.accept()
+
+        page.on("dialog", on_dialog)
+
+        try:
+            await login(page, base, pin, e2e_opfs=False, agent_disk=True)
+            await wait_file_list_ready(page, file_name)
+            handler, _, _ = make_interrupt_handler(held)
+            await page.route("**/file/**", handler)
+            await click_download(page, file_name)
+            bw = await wait_partial_bytes(page, file_name, held, agent_disk=True)
+            await page.unroute("**/file/**", handler)
+            if bw < held - 500:
+                raise RuntimeError(f"initial partial too small: {bw} < ~{held}")
+
+            phone.stop_server()
+            await page.wait_for_timeout(1500)
+            pre_bw = partial_disk_bytes(file_name)
+            await human_resume_or_download(page, file_name)
+            await page.wait_for_timeout(1000)
+
+            if not unreachable_dialog["seen"]:
+                raise RuntimeError(
+                    "expected unreachable-phone dialog when resuming with server down"
+                )
+            if unreachable_dialog["fatal"]:
+                raise RuntimeError("fatal Download failed dialog while server down")
+            post_bw = partial_disk_bytes(file_name)
+            if post_bw < pre_bw - 64:
+                raise RuntimeError(f"partial shrank after failed resume: {pre_bw}->{post_bw}")
+
+            phone.start_server()
+            pin_new = phone.resolve_pin_different_from(pin_current)
+            pin_current = pin_new
+            wait_phone_https_ready(base, pin_current)
+            await login(page, base, pin_current, e2e_opfs=False, agent_disk=True)
+            await wait_file_list_ready(page, file_name)
+
+            handler2, _, _ = make_interrupt_handler(file_size - 1)
+            await page.route("**/file/**", handler2)
+            await human_resume_or_download(page, file_name)
+            bw2 = await wait_partial_bytes(
+                page, file_name, file_size - 1024, agent_disk=True, timeout_ms=300_000
+            )
+            await page.unroute("**/file/**", handler2)
+            if bw2 <= post_bw:
+                raise RuntimeError(
+                    f"resume after reconnect did not advance partial ({post_bw}->{bw2})"
+                )
+            print(f"[backlog] resume-before-reconnect OK: {pre_bw} -> {post_bw} (down) -> {bw2}")
+            return pin_current
+        finally:
+            await context.close()
+            await browser.close()
+            mirror.stop()
+    return pin_current
+
+
+async def curl_listed_file_count(base: str, pin: str) -> int:
+    jar = Path("/tmp/vc-per-row-count.jar")
+    try:
+        curl_auth(base, pin, jar)
+        cp = subprocess.run(
+            ["curl", "-skL", "-b", str(jar), f"{base}/"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if cp.returncode != 0:
+            return 0
+        return len(re.findall(r"data-filename='", cp.stdout))
+    finally:
+        jar.unlink(missing_ok=True)
+
+
+async def run_per_row_controls_test(
+    phone: Phone,
+    base: str,
+    pin: str,
+) -> None:
+    """TC-LINUX-006: each file row's controls target that row's filename."""
+    print("[backlog] === per-row control wiring ===")
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(
+            headless=True,
+            args=["--ignore-certificate-errors"],
+        )
+        context = await browser.new_context(ignore_https_errors=True)
+        page = await context.new_page()
+        await dismiss_dialogs(page)
+        pin = await login_file_list(page, phone, base, pin, min_rows=2)
+        rows = page.locator("li.file-row")
+        count = await rows.count()
+        if count < 2:
+            curl_count = await curl_listed_file_count(base, pin)
+            raise RuntimeError(
+                f"per-row: browser saw {count} row(s) but curl listing has {curl_count} file(s) "
+                f"(PIN {pin!r}) — likely stale auth or page load race"
+            )
+        seen_hrefs: set[str] = set()
+        for i in range(count):
+            row = rows.nth(i)
+            link = row.locator("a.file.vc-dl")
+            dl_name = await link.get_attribute("data-filename")
+            del_btn = row.locator("button.btn-delete")
+            del_name = await del_btn.get_attribute("data-filename")
+            href = await link.get_attribute("href")
+            if not dl_name or not del_name or not href:
+                raise RuntimeError(f"row {i}: missing data-filename or href")
+            if dl_name != del_name:
+                raise RuntimeError(
+                    f"row {i}: download name {dl_name!r} != delete name {del_name!r}"
+                )
+            if href in seen_hrefs:
+                raise RuntimeError(f"duplicate href in list: {href}")
+            seen_hrefs.add(href)
+        print(f"[backlog] per-row controls OK for {count} files")
+        await context.close()
+        await browser.close()
+
+
+async def run_backlog_browser_tests(
+    phone: Phone,
+    base: str,
+    file_name: str,
+    file_size: int,
+    pin: str,
+) -> None:
+    pin = await run_resume_before_reconnect_test(phone, base, file_name, file_size, pin)
+    await run_per_row_controls_test(phone, base, pin)
+    print("[backlog] All backlog browser tests passed")
+
+
 async def run_disk_only_tests(
     phone: Phone,
     base: str,
@@ -1938,6 +2193,11 @@ def main() -> int:
         action="store_true",
         help="Run disk skip, file-mode complete skip, orphan partial, and cross-browser Downloads resume tests",
     )
+    ap.add_argument(
+        "--backlog-tests",
+        action="store_true",
+        help="Run TEST_SPEC_EDGE_CASES backlog browser tests (resume-before-reconnect, per-row controls)",
+    )
     args = ap.parse_args()
 
     if args.firefox_headed:
@@ -1987,6 +2247,10 @@ def main() -> int:
         file_size = curl_file_size(base, jar, file_name)
         print(f"[browser-e2e] file={file_name} size={file_size}")
 
+        if args.backlog_tests and file_size <= 3500:
+            print("[browser-e2e] SKIP backlog: file too small (need >3500 bytes)")
+            return 0
+
         min_needed = 3500 + 4500 * (args.cycles - 1) + 1000
         if file_size <= min_needed:
             print(f"[browser-e2e] SKIP: file too small for {args.cycles} cycles")
@@ -2003,6 +2267,15 @@ def main() -> int:
                 run_disk_only_tests(phone, base, file_name, file_size, pin, jar)
             )
             print("[browser-e2e] All disk-only tests passed")
+            return 0
+
+        if args.backlog_tests:
+            pin = phone.resolve_pin(args.pin or None)
+            curl_auth(base, pin, jar)
+            asyncio.run(
+                run_backlog_browser_tests(phone, base, file_name, file_size, pin)
+            )
+            print("[browser-e2e] All backlog browser tests passed")
             return 0
 
         browsers = []

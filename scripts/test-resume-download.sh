@@ -334,7 +334,43 @@ run_jvm_tests() {
   ./gradlew -q :app:testDebugUnitTest \
     --tests "com.example.voicecamera.TransferFileCacheTest" \
     --tests "com.example.voicecamera.TransferHttpRangeTest" \
+    --tests "com.example.voicecamera.TransferFormatTest" \
     || fail "JVM unit tests failed"
+}
+
+run_edge_case_http_tests() {
+  local base pin file
+  base="${VC_BASE:-https://${PHONE_IP}:${PORT}}"
+  pin="$(resolve_pin)"
+  file="${VC_FILE:-}"
+  log "Running edge-case HTTP/adb tests (see docs/TEST_SPEC_EDGE_CASES.md) ..."
+  python3 "$ROOT/scripts/edge_case_http_tests.py" \
+    --base "$base" \
+    --jar "$COOKIE_JAR" \
+    --adb-serial "$SERIAL" \
+    ${file:+--file "$file"} \
+    || fail "edge-case HTTP/adb tests failed"
+}
+
+run_backlog_browser_tests() {
+  local py="python3"
+  if [[ -x "$ROOT/.venv/bin/python" ]]; then
+    py="$ROOT/.venv/bin/python"
+  elif ! python3 -c "import playwright" 2>/dev/null; then
+    log "Creating venv and installing Playwright ..."
+    python3 -m venv "$ROOT/.venv"
+    "$ROOT/.venv/bin/pip" install -q -r "$ROOT/requirements-dev.txt"
+    "$ROOT/.venv/bin/python" -m playwright install chromium
+    py="$ROOT/.venv/bin/python"
+  fi
+  log "Running backlog browser tests (resume-before-reconnect, per-row controls) ..."
+  unset VC_PIN
+  "$py" "$ROOT/scripts/browser_resume_e2e.py" \
+    --serial "$SERIAL" \
+    --file "${VC_FILE:-}" \
+    --backlog-tests \
+    ${VC_PHONE_IP:+--phone-ip "$VC_PHONE_IP"} \
+    || fail "backlog browser tests failed"
 }
 
 run_agent_disk_browser_tests() {
@@ -405,6 +441,7 @@ main() {
   ensure_server
   run_jvm_tests
   run_http_tests
+  run_edge_case_http_tests
   if [[ "${VC_AGENT_CHAOS:-}" == "1" ]]; then
     run_agent_chaos_browser_tests
   elif [[ "${VC_AGENT_DISK:-}" == "1" ]]; then
@@ -414,6 +451,7 @@ main() {
   else
     run_browser_e2e_tests
     run_disk_only_e2e_tests
+    run_backlog_browser_tests
   fi
   log "All resume checks passed"
 }

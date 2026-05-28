@@ -1009,22 +1009,8 @@ class FileHttpServer(
         }
     }
 
-    /**
-     * Zip entries cannot share paths; callers may theoretically pass duplicate display names.
-     * Appends _2, _3, … before the extension (if any) until unique.
-     */
-    private fun uniqueZipEntryName(original: String, used: MutableSet<String>): String {
-        if (used.add(original)) return original
-        val dot = original.lastIndexOf('.')
-        val base = if (dot > 0) original.substring(0, dot) else original
-        val ext = if (dot > 0) original.substring(dot) else ""
-        var counter = 1
-        while (true) {
-            val candidate = "${base}_${counter}${ext}"
-            if (used.add(candidate)) return candidate
-            counter++
-        }
-    }
+    private fun uniqueZipEntryName(original: String, used: MutableSet<String>): String =
+        TransferFormat.uniqueZipEntryName(original, used)
 
     /**
      * Zip and send in one pass — no temp file on the phone.
@@ -1229,13 +1215,7 @@ class FileHttpServer(
     private fun htmlEscape(s: String): String =
         s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
-    /** SI base-1000 human sizes, aligned with Ubuntu Files (GLib g_format_size). */
-    private fun formatBytes(bytes: Long): String = when {
-        bytes < 1000L -> if (bytes == 1L) "1 byte" else "$bytes bytes"
-        bytes < 1_000_000L -> String.format(Locale.US, "%.1f kB", bytes / 1000.0)
-        bytes < 1_000_000_000L -> String.format(Locale.US, "%.1f MB", bytes / 1_000_000.0)
-        else -> String.format(Locale.US, "%.1f GB", bytes / 1_000_000_000.0)
-    }
+    private fun formatBytes(bytes: Long): String = TransferFormat.formatBytesSi(bytes)
 
     companion object {
         private const val TAG = "FileHttpServer"
