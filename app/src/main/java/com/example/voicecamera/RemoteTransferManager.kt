@@ -1328,6 +1328,29 @@ class FileHttpServer(
                 });
               }
               function vcErr(code,msg){var e=new Error(msg);e.vcCode=code;return e;}
+              function vcIsNetworkError(e){
+                if(!e) return false;
+                if(e.vcCode==='network'||e.vcCode==='truncated') return true;
+                var msg=(e.message||String(e)).toLowerCase();
+                return msg.indexOf('failed to fetch')>=0||msg.indexOf('network error')>=0||msg.indexOf('load failed')>=0||msg.indexOf('cannot reach phone')>=0||e.name==='TypeError';
+              }
+              async function vcFetchServer(url,opts){
+                try{
+                  return await fetch(url,opts||{credentials:'include'});
+                }catch(netErr){
+                  throw vcErr('network','Cannot reach phone: '+(netErr&&netErr.message?netErr.message:String(netErr)));
+                }
+              }
+              function parseFileTotalHeaders(head,total,finalFilename){
+                var cl=head.headers.get('Content-Length');
+                if(cl) total=parseInt(cl,10);
+                var pf=head.headers.get('X-VoiceCamera-Plain-Filename');
+                if(pf) finalFilename=pf;
+                var pl=head.headers.get('X-VoiceCamera-Plain-Length');
+                if(pl) total=parseInt(pl,10);
+                var etag=head.headers.get('ETag');
+                return {total:total,finalFilename:finalFilename,etag:etag};
+              }
               function tempFilename(finalName){
                 if(!finalName) return 'download'+PARTIAL_EXT;
                 if(finalName.slice(-PARTIAL_EXT.length)===PARTIAL_EXT) return finalName;
@@ -2121,16 +2144,12 @@ class FileHttpServer(
                 return {u8:mergeUint8Arrays(parts),bytesWritten:bytesWritten};
               }
               async function resolveFileTotal(url,total,finalFilename){
-                var head=await fetch(url,{method:'HEAD',credentials:'include'});
-                if(!head.ok) throw new Error('HTTP '+head.status);
-                var cl=head.headers.get('Content-Length');
-                if(cl) total=parseInt(cl,10);
-                var pf=head.headers.get('X-VoiceCamera-Plain-Filename');
-                if(pf) finalFilename=pf;
-                var pl=head.headers.get('X-VoiceCamera-Plain-Length');
-                if(pl) total=parseInt(pl,10);
-                var etag=head.headers.get('ETag');
-                return {total:total,finalFilename:finalFilename,etag:etag};
+                var head=await vcFetchServer(url,{method:'HEAD',credentials:'include'});
+                if(!head.ok) throw vcErr('network','Phone server not ready (HTTP '+head.status+'). Wait for connection, then try again.');
+                return parseFileTotalHeaders(head,total,finalFilename);
+              }
+              async function vcPreflightDownload(url,total,finalFilename){
+                return resolveFileTotal(url,total,finalFilename);
               }
               function fetchRangeHeaders(bytesWritten,etag){
                 var h={};
@@ -2248,10 +2267,10 @@ class FileHttpServer(
                   var sentRange=bytesWritten>0;
                   var opts={credentials:'include',headers:rangeHdrs};
                   var res;
-                  try{res=await fetch(url,opts);}
+                  try{res=await vcFetchServer(url,opts);}
                   catch(netErr){
                     await mirrorPartialToDownloads(tempName,handle,bytesWritten);
-                    throw vcErr('truncated','Network error: '+(netErr&&netErr.message?netErr.message:String(netErr)));
+                    throw netErr.vcCode?netErr:vcErr('truncated','Network error: '+(netErr&&netErr.message?netErr.message:String(netErr)));
                   }
                   if(res.status===416){
                     if(bytesWritten<=0){
@@ -2264,13 +2283,16 @@ class FileHttpServer(
                         handle=await resolvePartialHandleFileMode(tempName,finalFilename,null,true);
                         if(!handle) return null;
                       }
-                      res=await fetch(url,{credentials:'include'});
+                      res=await vcFetchServer(url,{credentials:'include'});
                       sentRange=false;
                     }else{
                       throw vcErr('truncated','Server cannot satisfy Range; try again.');
                     }
                   }
                   if(res.status!==200&&res.status!==206) throw new Error('HTTP '+res.status);
+                  if(bytesWritten===0){
+                    await storeFileHandle(META_FILE_PARTIAL_PREFIX+tempName,handle);
+                  }
                   await checkResumeRangeResponse(res,bytesWritten,sentRange,dirHandle,tempName);
                   if(total==null){
                     var cr=res.headers.get('Content-Range');
@@ -2345,10 +2367,12 @@ class FileHttpServer(
                 if(ctx.mode==='file'&&diskPartial&&diskPartial.kind==='partial_complete'){
                   await ensureFinalSaveHandle(finalFilename,handle);
                 }
-                await storeFileHandle(META_FILE_PARTIAL_PREFIX+tempName,handle);
+                if(bytesWritten>0){
+                  await storeFileHandle(META_FILE_PARTIAL_PREFIX+tempName,handle);
+                }
                 }
                 if(bytesWritten>0&&(!total||!fileEtag)){
-                  var headR=await fetch(url,{method:'HEAD',credentials:'include'});
+                  var headR=await vcFetchServer(url,{method:'HEAD',credentials:'include'});
                   if(headR.ok){
                     if(!fileEtag) fileEtag=headR.headers.get('ETag');
                     var clR=headR.headers.get('Content-Length');
@@ -2546,6 +2570,19 @@ class FileHttpServer(
                   }else{
                     vcSetProgress('Saving…',0,total);
                   }
+                  if(vcIsResuming(disk,name)){
+                    try{
+                      await vcPreflightDownload(url,total,name);
+                    }catch(prefErr){
+                      vcMarkResumeNeeded(name);
+                      vcClearProgress();
+                      vcStatus('Phone unreachable — wait for server, then click Download again.');
+                      vcRefreshPartialUi();
+                      var prefMsg=(prefErr&&prefErr.message)?prefErr.message:String(prefErr);
+                      alert('Cannot reach the phone yet.\n\nWait until the VoiceCamera server is running, then click Download again.\nYour partial file on disk is unchanged.\n\n('+prefMsg+')');
+                      return false;
+                    }
+                  }
                   var saved=await downloadPlainToDisk(url,name,total,ctx,diskPartial,targetFinalHandle);
                   if(saved===null){vcClearProgress();return false;}
                   vcClearProgress();
@@ -2578,9 +2615,19 @@ class FileHttpServer(
                     vcStatus('Partial file not found — click Download and select the .vcpartial file.');
                     vcRefreshPartialUi();
                     alert('Partial file not found on disk. Click Download again and select the .vcpartial file in Downloads.');
+                  }else if(e&&(e.vcCode==='network'||vcIsNetworkError(e))){
+                    vcMarkResumeNeeded(name);
+                    vcClearProgress();
+                    vcStatus('Phone unreachable — wait for server, then click Download again.');
+                    vcRefreshPartialUi();
+                    alert('Cannot reach the phone yet.\n\nWait until the VoiceCamera server is running, then click Download again.\nYour partial file on disk is unchanged.');
                   }else{
                     vcClearProgress();
                     vcStatus('');
+                    if(vcResumeNeeded(name)||msg.indexOf('File changed on phone')>=0){
+                      vcMarkResumeNeeded(name);
+                      vcStatus('Click Download again to resume from disk.');
+                    }
                     alert('Download failed: '+msg);
                   }
                   vcRefreshPartialUi();

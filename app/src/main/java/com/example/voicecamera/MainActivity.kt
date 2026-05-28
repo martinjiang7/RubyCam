@@ -2157,6 +2157,14 @@ class MainActivity : AppCompatActivity() {
 
     // ---- Settings dialog ----------------------------------------------------------------------
 
+    private fun appVersionName(): String =
+        try {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+        } catch (_: Throwable) {
+            "?"
+        }
+
     private fun showSettingsDialog() {
         val info = remoteManager?.currentInfo()
         val ll = android.widget.LinearLayout(this).apply {
@@ -2172,6 +2180,7 @@ class MainActivity : AppCompatActivity() {
             tv.setTextIsSelectable(true)
             ll.addView(tv)
         }
+        addLine(getString(R.string.settings_version, appVersionName()))
         addLine(
             getString(
                 R.string.settings_remote_status,

@@ -2,6 +2,7 @@ package com.example.voicecamera
 
 import android.content.ContentUris
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -40,7 +41,13 @@ object VoiceCameraMedia {
             }
         }
         for (item in listFromFilesystem(rootDir)) {
-            byName.putIfAbsent(item.displayName, item)
+            val existing = byName[item.displayName]
+            if (existing == null) {
+                byName[item.displayName] = item
+            } else if (existing.file == null && item.file != null) {
+                // MediaStore rows on Q+ omit DATA; keep the URI but attach the on-disk path for delete/open.
+                byName[item.displayName] = existing.copy(file = item.file)
+            }
         }
         return byName.values.sortedByDescending { it.lastModifiedMs }
     }
@@ -70,22 +77,99 @@ object VoiceCameraMedia {
     }
 
     fun delete(context: Context, item: RemoteMediaFile): Boolean {
-        var ok = false
+        val physicalTargets = physicalFilesFor(item)
         item.contentUri?.let { uri ->
             try {
-                if (context.contentResolver.delete(uri, null, null) > 0) ok = true
+                context.contentResolver.delete(uri, null, null)
             } catch (e: Exception) {
                 Log.w(TAG, "MediaStore delete failed: $uri", e)
             }
         }
-        item.file?.let { f ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            deleteMediaStoreEntriesByName(context, item.displayName)
+        }
+        val deletedPaths = mutableListOf<String>()
+        for (f in physicalTargets) {
             try {
-                if (f.exists() && f.delete()) ok = true
+                if (f.isFile && f.exists()) {
+                    if (f.delete()) {
+                        deletedPaths.add(f.absolutePath)
+                        Log.i(TAG, "deleted file: ${f.absolutePath}")
+                    } else {
+                        Log.w(TAG, "file delete returned false: ${f.absolutePath}")
+                    }
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "file delete failed: ${f.absolutePath}", e)
             }
         }
-        return ok
+        if (deletedPaths.isNotEmpty()) {
+            try {
+                MediaScannerConnection.scanFile(context, deletedPaths.toTypedArray(), null, null)
+            } catch (e: Exception) {
+                Log.w(TAG, "MediaScanner scanFile after delete failed", e)
+            }
+        }
+        val stillOnDisk = physicalTargets.any { it.isFile && it.exists() }
+        val stillIndexed =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                isIndexedInMediaStore(context, item.displayName)
+            } else {
+                false
+            }
+        if (stillOnDisk || stillIndexed) {
+            Log.w(
+                TAG,
+                "delete incomplete for ${item.displayName}: onDisk=$stillOnDisk indexed=$stillIndexed",
+            )
+        }
+        return !stillOnDisk && !stillIndexed
+    }
+
+    private fun physicalFilesFor(item: RemoteMediaFile): LinkedHashSet<File> {
+        val out = LinkedHashSet<File>()
+        item.file?.takeIf { it.isFile }?.let { out.add(it) }
+        out.add(File(dcimVoiceCameraDir(), item.displayName))
+        return out
+    }
+
+    private fun isIndexedInMediaStore(context: Context, displayName: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        val selection =
+            "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+        val args = arrayOf(displayName, "${Environment.DIRECTORY_DCIM}/VoiceCamera%")
+        for (collection in
+            listOf(
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+            )) {
+            try {
+                context.contentResolver
+                    .query(collection, arrayOf(MediaStore.MediaColumns._ID), selection, args, null)
+                    ?.use { c -> if (c.moveToFirst()) return true }
+            } catch (e: Exception) {
+                Log.w(TAG, "MediaStore lookup failed for $displayName", e)
+            }
+        }
+        return false
+    }
+
+    private fun deleteMediaStoreEntriesByName(context: Context, displayName: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val selection =
+            "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+        val args = arrayOf(displayName, "${Environment.DIRECTORY_DCIM}/VoiceCamera%")
+        for (collection in
+            listOf(
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+            )) {
+            try {
+                context.contentResolver.delete(collection, selection, args)
+            } catch (e: Exception) {
+                Log.w(TAG, "MediaStore delete-by-name failed for $displayName", e)
+            }
+        }
     }
 
     private fun listFromFilesystem(rootDir: File): List<RemoteMediaFile> {

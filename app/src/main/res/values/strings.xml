@@ -44,6 +44,7 @@
     <string name="status_remote_consumed">Sent %1$d file(s) and removed them from this phone.</string>
 
     <string name="settings_title">Settings</string>
+    <string name="settings_version">Version %1$s</string>
     <string name="settings_close">Close</string>
     <string name="settings_remote_status">Remote transfer: %1$s</string>
     <string name="settings_state_on">ON</string>
