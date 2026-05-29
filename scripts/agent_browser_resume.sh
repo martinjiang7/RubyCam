@@ -27,7 +27,7 @@ fi
 
 mkdir -p "$(dirname "$DEBUG_DIR")"
 
-echo "[agent-disk] VoiceCamera agent disk resume test"
+echo "[agent-disk] RubyCam agent disk resume test"
 echo "[agent-disk] Phone serial: $SERIAL"
 echo "[agent-disk] Debug dir: $DEBUG_DIR"
 echo "[agent-disk] See docs/MANUAL_BROWSER_RESUME.md for artifact triage."

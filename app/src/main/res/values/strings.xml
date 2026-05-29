@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">VoiceCamera</string>
+    <string name="app_name">RubyCam</string>
     <string name="vosk_intro">Voice control uses Vosk (offline, open source). The Mandarin (Chinese) model is bundled with the app — no internet on the phone.</string>
     <string name="vosk_preparing">Preparing offline speech…</string>
     <string name="vosk_copying_model">Copying speech model to device storage (first launch only)…</string>

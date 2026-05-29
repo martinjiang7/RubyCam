@@ -1,4 +1,4 @@
-# VoiceCamera Edge-Case Test Specification
+# RubyCam Edge-Case Test Specification
 
 **Target release:** 6.4.33+  
 **Purpose:** Structured checklist for automated and manual regression of known bugs and fixes.  
@@ -591,7 +591,7 @@
 | | |
 |---|---|
 | **Issue** | Delete hid file in browser but left bytes on phone / ghost index. |
-| **Fix** | Delete MediaStore URI + by-name + `DCIM/VoiceCamera/{name}`; success only if gone from disk and index (6.4.33). |
+| **Fix** | Delete MediaStore URI + by-name + `DCIM/RubyCam/{name}`; success only if gone from disk and index (6.4.33). |
 | **Priority** | P0 |
 | **Tier** | `transport` / `manual` |
 | **Automation** | `existing` (`edge_case_http_tests.py`) |
@@ -599,7 +599,7 @@
 **Steps**
 1. POST delete from browser (or UI Delete button).
 2. Reload file list in browser.
-3. adb: verify file absent under `/sdcard/DCIM/VoiceCamera/`.
+3. adb: verify file absent under `/sdcard/DCIM/RubyCam/`.
 4. Open Gallery/Files app on phone.
 
 **Expected**
@@ -628,7 +628,7 @@
 | | |
 |---|---|
 | **Issue** | Same delete path as single-file delete. |
-| **Fix** | `VoiceCameraMedia.delete()` in `consumeFilesAfterRemoteDelivery`. |
+| **Fix** | `RubyCamMedia.delete()` in `consumeFilesAfterRemoteDelivery`. |
 | **Priority** | P1 |
 | **Tier** | `chrome-agent` / `manual` |
 | **Automation** | `partial` |
@@ -682,7 +682,7 @@ Minimum before release when touching listed areas:
 |-------------|----------------|
 | `RemoteTransferManager.kt` browser JS | `unit` + `transport` + `disk-e2e` + `chrome-agent` |
 | Resume/network error handling | + TC-RESUME-006 manual or automated |
-| `VoiceCameraMedia.kt` / delete | + TC-MEDIA-002 |
+| `RubyCamMedia.kt` / delete | + TC-MEDIA-002 |
 | `TransferFileCache.kt` | `unit` + `transport` |
 | Version strings only | TC-UI-001 smoke |
 

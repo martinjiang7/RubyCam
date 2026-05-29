@@ -14,7 +14,7 @@ ADB=("$ADB" -s "$SERIAL")
 PORT="${VC_PORT:-8443}"
 BTN_X="${VC_BTN_X:-996}"
 BTN_Y="${VC_BTN_Y:-156}"
-PACKAGE="com.example.voicecamera"
+PACKAGE="com.example.rubycam"
 
 PHONE_IP="${VC_PHONE_IP:-$("${ADB[@]}" shell ip -4 addr show wlan0 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1 | tr -d '\r')}"
 COOKIE_JAR="$(mktemp)"
@@ -111,7 +111,7 @@ ensure_server() {
     return 0
   fi
 
-  log "Starting VoiceCamera and enabling remote transfer ..."
+  log "Starting RubyCam and enabling remote transfer ..."
   "${ADB[@]}" shell am force-stop "$PACKAGE" >/dev/null 2>&1 || true
   sleep 1
   "${ADB[@]}" shell am start -n "$PACKAGE/.MainActivity" >/dev/null
@@ -332,9 +332,9 @@ PY
 run_jvm_tests() {
   log "Running JVM unit tests ..."
   ./gradlew -q :app:testDebugUnitTest \
-    --tests "com.example.voicecamera.TransferFileCacheTest" \
-    --tests "com.example.voicecamera.TransferHttpRangeTest" \
-    --tests "com.example.voicecamera.TransferFormatTest" \
+    --tests "com.example.rubycam.TransferFileCacheTest" \
+    --tests "com.example.rubycam.TransferHttpRangeTest" \
+    --tests "com.example.rubycam.TransferFormatTest" \
     || fail "JVM unit tests failed"
 }
 

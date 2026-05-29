@@ -25,7 +25,7 @@ if ! "$py" -c "import playwright" 2>/dev/null; then
   py="$ROOT/.venv/bin/python"
 fi
 
-echo "[manual] VoiceCamera human-visible resume test (optional fallback)"
+echo "[manual] RubyCam human-visible resume test (optional fallback)"
 echo "[manual] Prefer agent-driven test: ./scripts/agent_browser_resume.sh"
 echo "[manual] Phone serial: $SERIAL"
 echo "[manual] See docs/MANUAL_BROWSER_RESUME.md for the full checklist."

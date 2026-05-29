@@ -1,4 +1,4 @@
-# VoiceCamera — Max recording resolution (S8-class devices)
+# RubyCam — Max recording resolution (S8-class devices)
 
 **Context:** Primary test device Samsung Galaxy S8 (SM-G950U1, Android 9). App uses CameraX 1.4.2 with Preview + ImageCapture + VideoCapture + ImageAnalysis (person pose). External audio is muxed in `VideoPcmAacMuxer.kt` after CameraX writes a **video-only** MP4.
 
@@ -34,7 +34,7 @@ CameraX does **not** give each use case an independent sensor pipe when multiple
 
 ## 2. Approach comparison
 
-| Approach | Max res on S8-class | Multi-camera / lifecycle | Audio (VoiceCamera) | APK / maintenance | Fit for VoiceCamera |
+| Approach | Max res on S8-class | Multi-camera / lifecycle | Audio (RubyCam) | APK / maintenance | Fit for RubyCam |
 |----------|---------------------|---------------------------|---------------------|-------------------|---------------------|
 | **CameraX (current)** — Preview + IC + Video + Analysis; RECORDING omits IC | **720×1280** observed; FHD listed but merger blocks | Excellent (`ProcessCameraProvider`, lifecycle) | **Already solved** (video-only + PCM/AAC mux) | Low; already shipped | Keep for **preview, photo, person, camera cycle** |
 | **CameraX — VideoCapture + Preview only** (no IC/Analysis while idle) | May still hit merger; worth one experiment | Good | Same mux | Low | Quick test only; unlikely alone to beat 720×1280 on S8 |
@@ -68,7 +68,7 @@ CameraX does **not** give each use case an independent sensor pipe when multiple
 | **Audio + Vosk** | Rebuild clocks, A/V sync, stop/start | **Reuse** `VoskVoiceHelper` + `VideoPcmAacMuxer` |
 | **Maintenance** | Versions, OEM quirks, security updates | Kotlin + Android docs |
 
-**Verdict:** GStreamer is **not** worth it for VoiceCamera **unless** Phase B Camera2 still fails on a named device after diagnostics. Complexity >> benefit vs a **recording-only Camera2** module that feeds the **existing** muxer.
+**Verdict:** GStreamer is **not** worth it for RubyCam **unless** Phase B Camera2 still fails on a named device after diagnostics. Complexity >> benefit vs a **recording-only Camera2** module that feeds the **existing** muxer.
 
 **Minimal PoC (if ever needed):** JNI or `gst-android` skeleton that records 10 s to `/sdcard/` with `ahcsrc` at fixed 1920×1080 — **document only**; do not merge into main app until Phase B numbers are known.
 
@@ -121,7 +121,7 @@ Not for S8 until Phase A/B data says Camera2 max &lt; gallery expectation.
 ## 5. Proposed code layout (interfaces only — no full impl)
 
 ```
-app/src/main/java/com/example/voicecamera/
+app/src/main/java/com/example/rubycam/
   camera/
     CameraCapabilities.kt      // StreamConfigurationMap per cameraId; data class MaxVideoSize
     CameraCapabilitiesLogger.kt // Phase A: log sizes + CameraX merged size
@@ -349,6 +349,6 @@ QualitySelector's actual ladder for each lens is visible without an instrumentat
 - `camera/Camera2VideoRecorder.kt` — dual-stream `SessionConfiguration` (v4.4) + fallback retry (v4.5)
 - `Camera2PersonAnalyzer.kt` — Camera2 → ML Kit pose bridge (v4.4)
 - `VideoPcmAacMuxer.kt` — post-record AAC mux (unchanged for Camera2 video track)
-- Prior investigation: [VoiceCamera resolution thread](bd106cd4-6abe-4c6e-a547-ec67c8005dc3) — logcat patterns in §1
+- Prior investigation: [RubyCam resolution thread](bd106cd4-6abe-4c6e-a547-ec67c8005dc3) — logcat patterns in §1
 
 *Last updated: 2026-05-16 (v4.5)*

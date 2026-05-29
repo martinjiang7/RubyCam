@@ -29,7 +29,7 @@ except ImportError:
 
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGE = "com.example.voicecamera"
+PACKAGE = "com.example.rubycam"
 UI_DUMP = "/sdcard/vc-ui.xml"
 AGENT_MIRROR_PORT = 9876
 
@@ -226,7 +226,7 @@ class Phone:
                 self.stop_server()
                 self.start_server()
             return ip
-        print("[browser-e2e] Starting VoiceCamera ...")
+        print("[browser-e2e] Starting RubyCam ...")
         self.cmd("shell", "am", "force-stop", PACKAGE)
         time.sleep(1)
         self.cmd("shell", "am", "start", "-n", f"{PACKAGE}/.MainActivity")

@@ -1,6 +1,6 @@
 # Agent disk browser resume test
 
-**Release gate:** Any change to browser download/resume JavaScript in [`RemoteTransferManager.kt`](../app/src/main/java/com/example/voicecamera/RemoteTransferManager.kt) must pass the **agent-driven disk test** on a real PC + phone before release.
+**Release gate:** Any change to browser download/resume JavaScript in [`RemoteTransferManager.kt`](../app/src/main/java/com/example/rubycam/RemoteTransferManager.kt) must pass the **agent-driven disk test** on a real PC + phone before release.
 
 ## Disk-only resume (6.4.8+)
 
@@ -12,7 +12,7 @@
 
 ## Linux Chrome (6.4.10+)
 
-Chrome on Linux **blocks** File System Access API access to the Downloads directory from LAN HTTPS origins. VoiceCamera avoids this by:
+Chrome on Linux **blocks** File System Access API access to the Downloads directory from LAN HTTPS origins. RubyCam avoids this by:
 
 - **No folder picker** on Linux — uses Save/Open file dialogs instead.
 - **No `startIn: 'downloads'`** on Linux — the Save dialog may open in Home; navigate to Downloads once on first save.
@@ -43,7 +43,7 @@ Older builds used one picker id (`voicecamera-dl`) that remembered the last fold
 
 You may have stale site data from an older build (6.4.8–6.4.9) that stored a Downloads folder handle:
 
-1. Force-stop VoiceCamera on the phone and reopen (ensure the latest APK is loaded).
+1. Force-stop RubyCam on the phone and reopen (ensure the latest APK is loaded).
 2. In Chrome: Site settings → your LAN origin (e.g. `https://192.168.68.10:8443`) → **Clear data** / IndexedDB.
 3. Hard refresh the file list (Ctrl+Shift+R) and try Download again.
 
@@ -56,7 +56,7 @@ On Linux file mode the browser cannot scan Downloads automatically like Windows/
 1. **Stored final file handle** in IndexedDB (`file:final:{name}`) — verified by size on each Download click.
 2. **`vc_final:` localStorage cache** — hint only; verified via live file handle before skip. Cleared when the file is deleted.
 3. **Open file dialog** — when a stored handle exists but permission was denied (`complete_unverified`), or when a size cache hints a prior save in this browser.
-4. **Locate on disk** button (Linux file mode) — use it **on the same row** as the file you saved. The Open dialog must select a file whose **basename** matches that row (case-insensitive), and byte size must match. If you pick a different `VID_…` name, use **Locate** next to that file’s row instead. (VoiceCamera 6.4.27+ fixes each row’s Locate/Resume/Finish button so it no longer always targets the last file in the list.)
+4. **Locate on disk** button (Linux file mode) — use it **on the same row** as the file you saved. The Open dialog must select a file whose **basename** matches that row (case-insensitive), and byte size must match. If you pick a different `VID_…` name, use **Locate** next to that file’s row instead. (RubyCam 6.4.27+ fixes each row’s Locate/Resume/Finish button so it no longer always targets the last file in the list.)
 
 ### On-disk row vs page refresh (6.4.25+)
 
@@ -64,7 +64,7 @@ Each load of the file list **re-probes** IndexedDB and localStorage. If Chrome h
 
 After a refresh, file handles may need permission again. Click **Resume** once and wait — do not double-click. The app re-requests access to the stored `.vcpartial` handle when possible; only one file dialog should appear (Open partial, or Save partial on a fresh start).
 
-Chrome often **cannot rename** a user-picked file in Downloads (`handle.move()` fails even when no `.mp4` exists yet). VoiceCamera now:
+Chrome often **cannot rename** a user-picked file in Downloads (`handle.move()` fails even when no `.mp4` exists yet). RubyCam now:
 
 1. On **Finish** (partial already complete), prompts once for the final `.mp4` path while your click is still valid.
 2. On completion, **copies** the partial into the final file via the pending handle, the partial’s parent folder, or a browser download fallback — **no second Save dialog** at the start of a fresh download.
@@ -98,14 +98,14 @@ If you previously got duplicate partials (e.g. `video.vcpartial` and `video (1).
 ## Prerequisites
 
 - Phone on same Wi‑Fi as PC, USB debugging enabled
-- VoiceCamera **6.4.14+** installed
+- RubyCam **6.4.14+** installed
 - At least one video/photo on the phone
 - Google Chrome on the PC (`DISPLAY` set for headed mode)
 
 ## Run (primary — agent / CI)
 
 ```bash
-cd VoiceCamera
+cd RubyCam
 VC_FILE=VID_xxxx.mp4 ./scripts/agent_browser_resume.sh
 ```
 
@@ -185,7 +185,7 @@ Artifacts: `artifacts/browser-chaos-TIMESTAMP/` (same layout as agent-disk).
 | `idb/` | Legacy IDB snapshot (optional debug) |
 | `downloads.txt` | `~/Downloads` listing snapshot |
 
-**Agent workflow:** read `report.json` first → check `failures` and `phase` → open matching screenshot → inspect `console.log` / `network.jsonl` → fix [`RemoteTransferManager.kt`](../app/src/main/java/com/example/voicecamera/RemoteTransferManager.kt) → re-run.
+**Agent workflow:** read `report.json` first → check `failures` and `phase` → open matching screenshot → inspect `console.log` / `network.jsonl` → fix [`RemoteTransferManager.kt`](../app/src/main/java/com/example/rubycam/RemoteTransferManager.kt) → re-run.
 
 ## Failure triage
 

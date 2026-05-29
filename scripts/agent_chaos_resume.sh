@@ -30,7 +30,7 @@ fi
 
 mkdir -p "$(dirname "$DEBUG_DIR")"
 
-echo "[agent-chaos] VoiceCamera chaos resume test"
+echo "[agent-chaos] RubyCam chaos resume test"
 echo "[agent-chaos] Phone serial: $SERIAL"
 echo "[agent-chaos] Cycles: $CYCLES (server stop/start + new PIN each cycle)"
 echo "[agent-chaos] Debug dir: $DEBUG_DIR"

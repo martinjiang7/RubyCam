@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "VoiceCamera"
+rootProject.name = "RubyCam"
 include(":app")

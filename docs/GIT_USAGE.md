@@ -1,6 +1,6 @@
-# Git usage for VoiceCamera (local backup & restore)
+# Git usage for RubyCam (local backup & restore)
 
-Git is installed on this machine. The project repo lives at `/home/ai/VoiceCamera`.
+Git is installed on this machine. The project repo lives at `/home/ai/RubyCam`.
 History is stored in the hidden `.git/` folder — no GitHub account required.
 
 ## Concepts (30 seconds)
@@ -12,7 +12,7 @@ History is stored in the hidden `.git/` folder — no GitHub account required.
 | **Branch** | A line of commits (default: `master`) |
 | **Staging** | `git add` — pick files for the next commit |
 
-Folder backups under `VoiceCamera-backups/` (APK + full source copy) complement Git.
+Folder backups under `RubyCam-backups/` (APK + full source copy) complement Git.
 Use **Git** for frequent restore points; use **folder backups** for major releases.
 
 ## One-time: your identity on commits
@@ -27,7 +27,7 @@ git config --global user.email "you@example.com"
 ## Daily workflow
 
 ```bash
-cd /home/ai/VoiceCamera
+cd /home/ai/RubyCam
 
 git status              # what changed
 git diff                # line-by-line (optional)
@@ -65,7 +65,7 @@ After a release bump in `app/build.gradle.kts`:
 
 ```bash
 git add -A
-git commit -m "VoiceCamera v5.1.0 — describe changes"
+git commit -m "RubyCam v5.1.0 — describe changes"
 git tag -a v5.1.0 -m "Release 5.1.0"
 ```
 
@@ -73,17 +73,17 @@ git tag -a v5.1.0 -m "Release 5.1.0"
 
 A copy of the Git database (no working files) at:
 
-`/home/ai/VoiceCamera-backups/VoiceCamera.git`
+`/home/ai/RubyCam-backups/RubyCam.git`
 
 Refresh after commits:
 
 ```bash
-cd /home/ai/VoiceCamera
-git push /home/ai/VoiceCamera-backups/VoiceCamera.git master
-git push /home/ai/VoiceCamera-backups/VoiceCamera.git --tags
+cd /home/ai/RubyCam
+git push /home/ai/RubyCam-backups/RubyCam.git master
+git push /home/ai/RubyCam-backups/RubyCam.git --tags
 ```
 
-Copy `VoiceCamera.git` to a USB drive for off-machine backup.
+Copy `RubyCam.git` to a USB drive for off-machine backup.
 
 ## What Git ignores (see `.gitignore`)
 

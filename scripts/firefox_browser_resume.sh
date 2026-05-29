@@ -22,7 +22,7 @@ if ! "$py" -c "import playwright" 2>/dev/null; then
   py="$ROOT/.venv/bin/python"
 fi
 
-echo "[firefox-headed] VoiceCamera Firefox headed resume test (server/PIN restart)"
+echo "[firefox-headed] RubyCam Firefox headed resume test (server/PIN restart)"
 echo "[firefox-headed] Phone serial: $SERIAL"
 
 args=(

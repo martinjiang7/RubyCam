@@ -11,9 +11,9 @@ import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGE = "com.example.voicecamera"
+PACKAGE = "com.example.rubycam"
 UI_DUMP = "/sdcard/vc-ui.xml"
-DCIM = "/sdcard/DCIM/VoiceCamera"
+DCIM = "/sdcard/DCIM/RubyCam"
 
 
 def log(msg: str) -> None:
@@ -105,7 +105,7 @@ def tap_settings_and_read_version(adb: list[str]) -> str:
             ui,
         )
     if not m:
-        fail(f"settings button not found in UI dump; is VoiceCamera in foreground? snippet={ui[:500]!r}")
+        fail(f"settings button not found in UI dump; is RubyCam in foreground? snippet={ui[:500]!r}")
     x1, y1, x2, y2 = (int(m.group(i)) for i in range(1, 5))
     tx, ty = (x1 + x2) // 2, (y1 + y2) // 2
     adb_cmd(adb, "shell", "input", "tap", str(tx), str(ty))
@@ -312,7 +312,7 @@ def test_download_all_zip(base: str, jar: Path, max_total_bytes: int = 30_000_00
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="VoiceCamera edge-case HTTP/adb tests")
+    ap = argparse.ArgumentParser(description="RubyCam edge-case HTTP/adb tests")
     ap.add_argument("--base", required=True)
     ap.add_argument("--jar", required=True, type=Path)
     ap.add_argument("--adb-serial", default="")

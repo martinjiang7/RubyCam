@@ -31,7 +31,7 @@ tasks.register("prepareVoskModel") {
         conn.instanceFollowRedirects = true
         conn.connectTimeout = 30_000
         conn.readTimeout = 600_000
-        conn.setRequestProperty("User-Agent", "VoiceCamera-Gradle")
+        conn.setRequestProperty("User-Agent", "RubyCam-Gradle")
         conn.connect()
         if (conn.responseCode !in 200..299) {
             conn.disconnect()
@@ -52,15 +52,15 @@ tasks.register("prepareVoskModel") {
 tasks.named("preBuild").configure { dependsOn("prepareVoskModel") }
 
 android {
-    namespace = "com.example.voicecamera"
+    namespace = "com.example.rubycam"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.example.voicecamera"
+        applicationId = "com.example.rubycam"
         minSdk = 26
         targetSdk = 35
-        versionCode = 78
-        versionName = "6.4.33"
+        versionCode = 79
+        versionName = "7.0.0"
     }
 
     signingConfigs {
