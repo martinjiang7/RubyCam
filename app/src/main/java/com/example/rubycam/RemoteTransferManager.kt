@@ -782,8 +782,8 @@ class FileHttpServer(
             </div></div>
             <script>
             try{
-              if(new URLSearchParams(location.search).get('vc_e2e')==='1'){
-                sessionStorage.setItem('vc_e2e','1');
+              if(new URLSearchParams(location.search).get('rc_e2e')==='1'){
+                sessionStorage.setItem('rc_e2e','1');
               }
             }catch(e){}
             document.getElementById('pin').addEventListener('input',function(e){
@@ -967,10 +967,10 @@ class FileHttpServer(
             "Content-Type" to mimeFor(name),
             "Accept-Ranges" to "bytes",
             "Content-Disposition" to "attachment; filename=\"${safeName.replace("\"", "")}\"",
-            "X-VoiceCamera-Plain-Filename" to safeName,
-            "X-VoiceCamera-Plain-Length" to meta.plainLength.toString(),
-            "X-VoiceCamera-Resume" to "1",
-            "X-VoiceCamera-Cache-Length" to fileCache.partialLength(item).toString(),
+            "X-RubyCam-Plain-Filename" to safeName,
+            "X-RubyCam-Plain-Length" to meta.plainLength.toString(),
+            "X-RubyCam-Resume" to "1",
+            "X-RubyCam-Cache-Length" to fileCache.partialLength(item).toString(),
             "ETag" to etag,
         )
         if (status == 206) {
@@ -1039,8 +1039,8 @@ class FileHttpServer(
                 val headers = linkedMapOf<String, String>(
                     "Content-Type" to "application/zip",
                     "Content-Disposition" to "attachment; filename=\"${zipName.replace("\"", "")}\"",
-                    "X-VoiceCamera-Plain-Filename" to zipName,
-                    "X-VoiceCamera-Plain-Length" to plainTotal.toString(),
+                    "X-RubyCam-Plain-Filename" to zipName,
+                    "X-RubyCam-Plain-Length" to plainTotal.toString(),
                 )
                 writeResponseHeaders(buffered, 200, "OK", -1L, headers)
                 ZipOutputStream(buffered).use { zos ->
@@ -1226,7 +1226,7 @@ class FileHttpServer(
         private const val CLIENT_HANDLING_THREADS = 12
         /** Best-effort: applies to blocking *reads*, not stalled writes — see JDK [java.net.Socket.setSoTimeout]. */
         private const val STREAM_SOCKET_READ_TIMEOUT_MS = 300_000
-        private const val SESSION_COOKIE = "vc_session"
+        private const val SESSION_COOKIE = "rc_session"
         /** After this many *consecutive* wrong-PIN requests the server triggers a hard lockout. */
         const val DEFAULT_MAX_AUTH_FAILURES = 10
 
@@ -1324,9 +1324,9 @@ class FileHttpServer(
               function parseFileTotalHeaders(head,total,finalFilename){
                 var cl=head.headers.get('Content-Length');
                 if(cl) total=parseInt(cl,10);
-                var pf=head.headers.get('X-VoiceCamera-Plain-Filename');
+                var pf=head.headers.get('X-RubyCam-Plain-Filename');
                 if(pf) finalFilename=pf;
-                var pl=head.headers.get('X-VoiceCamera-Plain-Length');
+                var pl=head.headers.get('X-RubyCam-Plain-Length');
                 if(pl) total=parseInt(pl,10);
                 var etag=head.headers.get('ETag');
                 return {total:total,finalFilename:finalFilename,etag:etag};
@@ -1357,7 +1357,7 @@ class FileHttpServer(
                 document.body.appendChild(a);a.click();
                 setTimeout(function(){URL.revokeObjectURL(blobUrl);a.remove();},2000);
               }
-              var IDB_NAME='VoiceCameraTransfer';
+              var IDB_NAME='RubyCamTransfer';
               var IDB_STORE='partial';
               function idbOpen(){
                 return new Promise(function(resolve,reject){
@@ -1414,7 +1414,7 @@ class FileHttpServer(
                 await clearFinalPending(finalFilename);
               }
               function vcResumeKey(finalFilename){
-                return 'vc_resume:'+(finalFilename||'download');
+                return 'rc_resume:'+(finalFilename||'download');
               }
               function vcMarkResumeNeeded(finalFilename){
                 try{localStorage.setItem(vcResumeKey(finalFilename),'1');}catch(e){}
@@ -1426,7 +1426,7 @@ class FileHttpServer(
                 try{return localStorage.getItem(vcResumeKey(finalFilename))==='1';}catch(e){return false;}
               }
               function vcPinnedOnDiskKey(finalFilename){
-                return 'vc_pin_on_disk:'+(finalFilename||'download');
+                return 'rc_pin_on_disk:'+(finalFilename||'download');
               }
               function vcPinOnDisk(finalFilename,expectedTotal){
                 if(!finalFilename) return;
@@ -1473,7 +1473,7 @@ class FileHttpServer(
                 return false;
               }
               function vcFinalCacheKey(finalFilename){
-                return 'vc_final:'+(finalFilename||'download');
+                return 'rc_final:'+(finalFilename||'download');
               }
               function vcReadFinalCache(finalFilename){
                 try{
@@ -1528,13 +1528,13 @@ class FileHttpServer(
                 return opts;
               }
               function savePickerOpts(suggestedName,startInHandle,forFinal){
-                var opts={suggestedName:suggestedName,id:forFinal?'voicecamera-final':'voicecamera-partial'};
+                var opts={suggestedName:suggestedName,id:forFinal?'rubycam-final':'rubycam-partial'};
                 return applyPickerStartIn(opts,startInHandle);
               }
               function openPickerOpts(startInHandle){
                 var opts={
                   multiple:false,
-                  id:'voicecamera-partial',
+                  id:'rubycam-partial',
                   types:[{description:'Partial download',accept:{'*/*':['.vcpartial']}}]
                 };
                 return applyPickerStartIn(opts,startInHandle);
@@ -1542,7 +1542,7 @@ class FileHttpServer(
               function openFinalPickerOpts(startInHandle){
                 var opts={
                   multiple:false,
-                  id:'voicecamera-final',
+                  id:'rubycam-final',
                   types:[{description:'Media file',accept:{'video/*':['.mp4','.mov','.mkv'],'image/*':['.jpg','.jpeg','.png','.webp'],'*/*':[]}}]
                 };
                 return applyPickerStartIn(opts,startInHandle);
@@ -2148,20 +2148,20 @@ class FileHttpServer(
               }
               function vcE2eMode(){
                 try{
-                  if(new URLSearchParams(location.search).get('vc_e2e')==='1'){
-                    try{sessionStorage.setItem('vc_e2e','1');}catch(se){}
+                  if(new URLSearchParams(location.search).get('rc_e2e')==='1'){
+                    try{sessionStorage.setItem('rc_e2e','1');}catch(se){}
                     return true;
                   }
-                  try{return sessionStorage.getItem('vc_e2e')==='1';}catch(se2){return false;}
+                  try{return sessionStorage.getItem('rc_e2e')==='1';}catch(se2){return false;}
                 }catch(e){return false;}
               }
               function vcAgentDiskMode(){
                 try{
-                  if(new URLSearchParams(location.search).get('vc_agent_disk')==='1'){
-                    try{sessionStorage.setItem('vc_agent_disk','1');}catch(se){}
+                  if(new URLSearchParams(location.search).get('rc_agent_disk')==='1'){
+                    try{sessionStorage.setItem('rc_agent_disk','1');}catch(se){}
                     return true;
                   }
-                  try{return sessionStorage.getItem('vc_agent_disk')==='1';}catch(se2){return false;}
+                  try{return sessionStorage.getItem('rc_agent_disk')==='1';}catch(se2){return false;}
                 }catch(e){return false;}
               }
               async function mirrorPartialToDownloads(tempName,handle,bytesWritten){
@@ -2285,7 +2285,7 @@ class FileHttpServer(
                       if(lh&&(res.status===200||bytesWritten===0)) total=bytesWritten+parseInt(lh,10);
                       else if(lh&&res.status===206) total=bytesWritten+parseInt(lh,10);
                     }
-                    var pf2=res.headers.get('X-VoiceCamera-Plain-Filename');
+                    var pf2=res.headers.get('X-RubyCam-Plain-Filename');
                     if(pf2){finalFilename=pf2;tempName=tempFilename(finalFilename);}
                   }
                   var before=bytesWritten;
@@ -2357,9 +2357,9 @@ class FileHttpServer(
                     if(!fileEtag) fileEtag=headR.headers.get('ETag');
                     var clR=headR.headers.get('Content-Length');
                     if(clR&&!total) total=parseInt(clR,10);
-                    var plR=headR.headers.get('X-VoiceCamera-Plain-Length');
+                    var plR=headR.headers.get('X-RubyCam-Plain-Length');
                     if(plR&&!total) total=parseInt(plR,10);
-                    var pfH=headR.headers.get('X-VoiceCamera-Plain-Filename');
+                    var pfH=headR.headers.get('X-RubyCam-Plain-Filename');
                     if(pfH){finalFilename=pfH;tempName=tempFilename(finalFilename);}
                   }
                 }
@@ -2417,9 +2417,9 @@ class FileHttpServer(
                 vcSetProgress('Downloading…',0,total);
                 var res=await fetch(url,{credentials:'include'});
                 if(!res.ok) throw new Error('HTTP '+res.status);
-                var pf=res.headers.get('X-VoiceCamera-Plain-Filename');
+                var pf=res.headers.get('X-RubyCam-Plain-Filename');
                 if(pf) finalFilename=pf;
-                var pl=res.headers.get('X-VoiceCamera-Plain-Length');
+                var pl=res.headers.get('X-RubyCam-Plain-Length');
                 if(pl) total=parseInt(pl,10);
                 if(!res.body||!res.body.getReader){
                   var buf=await res.arrayBuffer();
@@ -2625,9 +2625,9 @@ class FileHttpServer(
                 try{
                   var res=await fetch(url,{credentials:'include'});
                   if(!res.ok) throw new Error('HTTP '+res.status);
-                  var plainHdr=res.headers.get('X-VoiceCamera-Plain-Filename');
+                  var plainHdr=res.headers.get('X-RubyCam-Plain-Filename');
                   if(plainHdr) name=plainHdr;
-                  var lenHdr=res.headers.get('X-VoiceCamera-Plain-Length');
+                  var lenHdr=res.headers.get('X-RubyCam-Plain-Length');
                   var plainTotal=lenHdr?parseInt(lenHdr,10):null;
                   var saved;
                   if(window.showSaveFilePicker&&res.body){

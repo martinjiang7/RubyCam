@@ -22,10 +22,10 @@ Chrome on Linux **blocks** File System Access API access to the Downloads direct
 
 Chrome’s Save dialog can **highlight Downloads in the sidebar** while the active directory is **Documents** (or Home). The file is saved wherever you click **Save** — not where the sidebar points.
 
-Older builds used one picker id (`voicecamera-dl`) that remembered the last folder and could override `startIn: 'downloads'`. If you once saved to Documents, later downloads could land there even when the sidebar showed Downloads.
+Older VoiceCamera/RubyCam builds used one picker id (`voicecamera-dl` / `rubycam-dl`) that remembered the last folder and could override `startIn: 'downloads'`. If you once saved to Documents, later downloads could land there even when the sidebar showed Downloads.
 
-**6.4.14 fixes:**
-- Partial Save/Open pickers use id `voicecamera-partial`; finalize Save uses `voicecamera-final`.
+**6.4.14 fixes (RubyCam 7.1+ ids):**
+- Partial Save/Open pickers use id `rubycam-partial`; finalize Save uses `rubycam-final`.
 - When a `.vcpartial` or final file handle exists, it is passed as `startIn` so the picker opens in **that file’s folder** (takes precedence over remembered id).
 - First save on Linux shows: *“Navigate to Downloads and save `{name}.vcpartial` there.”*
 
@@ -54,7 +54,7 @@ You may have stale site data from an older build (6.4.8–6.4.9) that stored a D
 On Linux file mode the browser cannot scan Downloads automatically like Windows/Mac folder mode. Complete-file skip uses three layers:
 
 1. **Stored final file handle** in IndexedDB (`file:final:{name}`) — verified by size on each Download click.
-2. **`vc_final:` localStorage cache** — hint only; verified via live file handle before skip. Cleared when the file is deleted.
+2. **`rc_final:` localStorage cache** — hint only; verified via live file handle before skip. Cleared when the file is deleted.
 3. **Open file dialog** — when a stored handle exists but permission was denied (`complete_unverified`), or when a size cache hints a prior save in this browser.
 4. **Locate on disk** button (Linux file mode) — use it **on the same row** as the file you saved. The Open dialog must select a file whose **basename** matches that row (case-insensitive), and byte size must match. If you pick a different `VID_…` name, use **Locate** next to that file’s row instead. (RubyCam 6.4.27+ fixes each row’s Locate/Resume/Finish button so it no longer always targets the last file in the list.)
 
@@ -166,8 +166,8 @@ Artifacts: `artifacts/browser-chaos-TIMESTAMP/` (same layout as agent-disk).
 ## What the agent script does
 
 - Starts remote transfer on the phone (adb)
-- Opens **headed Chrome** with real File System Access resume logic (no `vc_e2e` OPFS shim)
-- Uses `vc_agent_disk=1` mode: OPFS handle for automation + localhost mirror to `~/Downloads` for verification (native Save picker is not automatable on Linux)
+- Opens **headed Chrome** with real File System Access resume logic (no `rc_e2e` OPFS shim)
+- Uses `rc_agent_disk=1` mode: OPFS handle for automation + localhost mirror to `~/Downloads` for verification (native Save picker is not automatable on Linux)
 - Interrupts via network route abort (same as headless E2E)
 - Restarts phone server between cycles (new PIN each time)
 - Asserts: no filechooser on resume, partial file grows on disk, final file in `~/Downloads`

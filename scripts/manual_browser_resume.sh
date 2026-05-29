@@ -31,7 +31,7 @@ echo "[manual] Phone serial: $SERIAL"
 echo "[manual] See docs/MANUAL_BROWSER_RESUME.md for the full checklist."
 echo "[manual] Verification helpers:"
 echo "  ls -la ~/Downloads/*.vcpartial ~/Downloads/"
-echo "  # In browser DevTools → Application → IndexedDB → VoiceCameraTransfer"
+echo "  # In browser DevTools → Application → IndexedDB → RubyCamTransfer"
 echo ""
 
 args=(

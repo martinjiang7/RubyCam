@@ -19,7 +19,7 @@ PACKAGE="com.example.rubycam"
 PHONE_IP="${VC_PHONE_IP:-$("${ADB[@]}" shell ip -4 addr show wlan0 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1 | tr -d '\r')}"
 COOKIE_JAR="$(mktemp)"
 TMP_DIR="$(mktemp -d)"
-UI_DUMP="/sdcard/vc-ui.xml"
+UI_DUMP="/sdcard/rc-ui.xml"
 trap 'rm -f "$COOKIE_JAR"; rm -rf "$TMP_DIR"' EXIT
 
 curl_k=(curl -sk --connect-timeout 8 --max-time 300)
@@ -181,7 +181,7 @@ run_http_tests() {
   headers="$TMP_DIR/headers.txt"
   "${curl_k[@]}" -D "$headers" -o /dev/null -b "$COOKIE_JAR" -I "$file_url"
   total="$(grep -i '^Content-Length:' "$headers" | tail -1 | awk '{print $2}' | tr -d '\r')"
-  plain_len="$(grep -i '^X-VoiceCamera-Plain-Length:' "$headers" | tail -1 | awk '{print $2}' | tr -d '\r')"
+  plain_len="$(grep -i '^X-RubyCam-Plain-Length:' "$headers" | tail -1 | awk '{print $2}' | tr -d '\r')"
   [[ -n "$plain_len" ]] || plain_len="$total"
   [[ "$plain_len" == "$total" ]] || fail "plain length header mismatch ($plain_len vs $total)"
   log "Plain file size=$total bytes"

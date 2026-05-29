@@ -168,7 +168,7 @@ v6.4.4 (2026-05-20): versionCode 49 —
   - Human-visible resume test: scripts/manual_browser_resume.sh + docs/MANUAL_BROWSER_RESUME.md
 
 v6.4.3 (2026-05-20): versionCode 48 —
-  - Chrome resume: directory handle + MDN permission re-grant; OPFS shim for E2E (`?vc_e2e=1`)
+  - Chrome resume: directory handle + MDN permission re-grant; OPFS shim for E2E (`?rc_e2e=1`)
   - Playwright browser E2E (Chrome + Firefox) in test-resume-download.sh
 
 v6.4.2 (2026-05-20): versionCode 47 —
@@ -270,7 +270,7 @@ Primary test device: Samsung S9 (SM-G960U1) Android 10, serial 3031464a50433498
 Debug APK:   app/build/outputs/apk/debug/app-debug.apk
 Release APK: app/build/outputs/apk/release/app-release.apk
 
-Signing: keystore.properties + keystore/voicecamera-release.jks
+Signing: keystore.properties + keystore/rubycam-release.jks
 
 Release gate (browser JS changes):
   .venv/bin/python scripts/browser_resume_e2e.py --disk-only-tests

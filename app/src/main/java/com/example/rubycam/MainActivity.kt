@@ -1186,16 +1186,16 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Allocates **unique** cache paths per recording. Second-precision timestamps alone caused
-     * `vc_v_*` / `vc_a_*` collisions when back-to-back auto clips stopped in the same second — the
+     * `rc_v_*` / `rc_a_*` collisions when back-to-back auto clips stopped in the same second — the
      * new encode could overwrite files still read by [finalizeRecordedVideo], hanging mux at
      * “saving”.
      */
     private fun allocateVideoCaptureArtifacts(): Triple<File, File, String> {
         val ts = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis())
         val unique = "${ts}_${System.nanoTime()}"
-        val videoFile = File(cacheDir, "vc_v_$unique.mp4")
+        val videoFile = File(cacheDir, "rc_v_$unique.mp4")
         val audioSidecar =
-            File(cacheDir, "vc_a_$unique.${LiveAacStreamRecorder.FILE_EXTENSION}")
+            File(cacheDir, "rc_a_$unique.${LiveAacStreamRecorder.FILE_EXTENSION}")
         val displayName = "VID_$ts.mp4"
         return Triple(videoFile, audioSidecar, displayName)
     }
@@ -1629,7 +1629,7 @@ class MainActivity : AppCompatActivity() {
                 publishUri != null &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
             ) {
-                val muxed = File(cacheDir, "vc_m_${System.nanoTime()}.mp4")
+                val muxed = File(cacheDir, "rc_m_${System.nanoTime()}.mp4")
                 try {
                     var wroteToUri = false
                     try {
@@ -1691,7 +1691,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             if (!published && !hadError) {
-                val muxed = File(cacheDir, "vc_m_${System.currentTimeMillis()}.mp4")
+                val muxed = File(cacheDir, "rc_m_${System.currentTimeMillis()}.mp4")
                 val muxOk =
                     VideoPcmAacMuxer.mux(vf, audioSidecar, muxed) &&
                         muxed.exists() &&

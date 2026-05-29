@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = "com.example.rubycam"
-UI_DUMP = "/sdcard/vc-ui.xml"
+UI_DUMP = "/sdcard/rc-ui.xml"
 DCIM = "/sdcard/DCIM/RubyCam"
 
 
@@ -169,7 +169,7 @@ def wait_file_listed(base: str, jar: Path, name: str, timeout_s: float = 20.0) -
 
 def test_empty_file(base: str, jar: Path, adb: list[str]) -> None:
     log("TC-SRV-003: empty file GET and Range")
-    empty_name = f"VC_TEST_EMPTY_{int(time.time())}.mp4"
+    empty_name = f"RC_TEST_EMPTY_{int(time.time())}.mp4"
     remote = f"{DCIM}/{empty_name}"
     adb_shell(adb, f"mkdir -p {DCIM}")
     adb_shell(adb, f"touch {remote}")
@@ -223,7 +223,7 @@ def test_empty_file(base: str, jar: Path, adb: list[str]) -> None:
 
 def test_browser_delete(base: str, jar: Path, adb: list[str]) -> None:
     log("TC-MEDIA-002: browser delete removes file from phone")
-    delete_name = f"VC_TEST_DELETE_{int(time.time())}.mp4"
+    delete_name = f"RC_TEST_DELETE_{int(time.time())}.mp4"
     remote = f"{DCIM}/{delete_name}"
     adb_shell(adb, f"mkdir -p {DCIM}")
     adb_shell(adb, f"echo test-delete-payload > {remote}")

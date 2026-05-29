@@ -228,7 +228,7 @@ For front MANUAL:
 
 ```
 CameraX record prep lens=1 facing=front startMode=MANUAL path=CAMERAX_UHD analysis=false
-recording CameraX encoded size 1080x1920 file=vc_v_*.mp4
+recording CameraX encoded size 1080x1920 file=rc_v_*.mp4
 ```
 
 ---

@@ -30,7 +30,7 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = "com.example.rubycam"
-UI_DUMP = "/sdcard/vc-ui.xml"
+UI_DUMP = "/sdcard/rc-ui.xml"
 AGENT_MIRROR_PORT = 9876
 
 
@@ -248,7 +248,7 @@ def curl_post_complete(base: str, jar_path: Path, file_name: str) -> None:
 
 def wait_phone_https_ready(base: str, pin: str, timeout_s: float = 30.0) -> None:
     """Verify phone HTTPS auth works after server restart (avoids transient Failed to fetch)."""
-    jar = Path("/tmp/vc_chaos_cookies.txt")
+    jar = Path("/tmp/rc_chaos_cookies.txt")
     deadline = time.time() + timeout_s
     last_err = "unknown"
     while time.time() < deadline:
@@ -308,7 +308,7 @@ def curl_file_size(base: str, jar_path: Path, file_name: str) -> int:
     content_len: Optional[int] = None
     for line in cp.stdout.splitlines():
         low = line.lower()
-        if low.startswith("x-voicecamera-plain-length:"):
+        if low.startswith("x-rubycam-plain-length:"):
             plain_len = int(line.split(":", 1)[1].strip())
         elif low.startswith("content-length:"):
             content_len = int(line.split(":", 1)[1].strip())
@@ -527,15 +527,15 @@ async def login(
 ) -> None:
     entry = base
     if agent_disk:
-        entry = f"{base}/?vc_agent_disk=1"
+        entry = f"{base}/?rc_agent_disk=1"
     elif e2e_opfs:
-        entry = f"{base}/?vc_e2e=1"
+        entry = f"{base}/?rc_e2e=1"
     await page.goto(entry, wait_until="domcontentloaded")
     if e2e_opfs:
-        await page.evaluate("() => { try { sessionStorage.setItem('vc_e2e','1'); } catch (e) {} }")
+        await page.evaluate("() => { try { sessionStorage.setItem('rc_e2e','1'); } catch (e) {} }")
     if agent_disk:
         await page.evaluate(
-            "() => { try { sessionStorage.setItem('vc_agent_disk','1'); } catch (e) {} }"
+            "() => { try { sessionStorage.setItem('rc_agent_disk','1'); } catch (e) {} }"
         )
     pin_input = page.locator("#pin")
     if await pin_input.count():
@@ -549,7 +549,7 @@ async def idb_checkpoint(page: Page, file_href: str) -> dict:
         """async (href) => {
           const key = 'dl:' + href;
           const db = await new Promise((resolve, reject) => {
-            const req = indexedDB.open('VoiceCameraTransfer', 1);
+            const req = indexedDB.open('RubyCamTransfer', 1);
             req.onupgradeneeded = () => {
               if (!req.result.objectStoreNames.contains('partial')) {
                 req.result.createObjectStore('partial');
@@ -579,7 +579,7 @@ async def idb_clear(page: Page, file_href: str) -> None:
         """async (href) => {
           const key = 'dl:' + href;
           const db = await new Promise((resolve, reject) => {
-            const req = indexedDB.open('VoiceCameraTransfer', 1);
+            const req = indexedDB.open('RubyCamTransfer', 1);
             req.onsuccess = () => resolve(req.result);
             req.onerror = () => reject(req.error);
           });
@@ -634,7 +634,7 @@ def make_interrupt_handler(interrupt_at: int) -> tuple[Callable[..., object], li
         total_str = headers.get("content-range", "").split("/")[-1]
         if not total_str or total_str == "*":
             cl = headers.get("content-length")
-            pl = headers.get("x-voicecamera-plain-length")
+            pl = headers.get("x-rubycam-plain-length")
             if pl and pl.isdigit():
                 total_str = pl
             elif cl and cl.isdigit():
@@ -1107,7 +1107,7 @@ async def run_browser_matrix(
     headed: bool = False,
 ) -> None:
     print(f"[browser-e2e] === {browser_name} resume test ===")
-    entry = f"{base}/?vc_e2e=1"
+    entry = f"{base}/?rc_e2e=1"
     held = 3500
     step = 4500
     pin_current = pin
@@ -1208,7 +1208,7 @@ async def clear_idb_all(page: Page) -> None:
     await page.evaluate(
         """async () => {
           const db = await new Promise((resolve, reject) => {
-            const req = indexedDB.open('VoiceCameraTransfer', 1);
+            const req = indexedDB.open('RubyCamTransfer', 1);
             req.onupgradeneeded = () => {
               if (!req.result.objectStoreNames.contains('partial')) {
                 req.result.createObjectStore('partial');
@@ -1233,7 +1233,7 @@ async def clear_idb_partial_handles(page: Page, file_name: str) -> None:
     await page.evaluate(
         """async ([partialKey]) => {
           const db = await new Promise((resolve, reject) => {
-            const req = indexedDB.open('VoiceCameraTransfer', 1);
+            const req = indexedDB.open('RubyCamTransfer', 1);
             req.onupgradeneeded = () => {
               if (!req.result.objectStoreNames.contains('partial')) {
                 req.result.createObjectStore('partial');
@@ -1367,9 +1367,9 @@ async def human_resume_or_download(page: Page, file_name: str) -> str:
 
 
 async def hard_refresh_listing(page: Page, base: str, file_name: str, pin: str) -> None:
-    await page.goto(f"{base}/?vc_agent_disk=1", wait_until="domcontentloaded")
+    await page.goto(f"{base}/?rc_agent_disk=1", wait_until="domcontentloaded")
     await page.evaluate(
-        "() => { try { sessionStorage.setItem('vc_agent_disk','1'); } catch (e) {} }"
+        "() => { try { sessionStorage.setItem('rc_agent_disk','1'); } catch (e) {} }"
     )
     pin_input = page.locator("#pin")
     if await pin_input.count():
@@ -1468,7 +1468,7 @@ async def run_agent_chaos_resume(
                     bundle.set_phase(f"{cycle:02d}-hard-refresh", resume=True)
                     await page.reload(wait_until="domcontentloaded")
                     await page.evaluate(
-                        "() => { try { sessionStorage.setItem('vc_agent_disk','1'); } catch (e) {} }"
+                        "() => { try { sessionStorage.setItem('rc_agent_disk','1'); } catch (e) {} }"
                     )
                     pin_input = page.locator("#pin")
                     if await pin_input.count():
@@ -1620,7 +1620,7 @@ async def import_opfs_partial(page: Page, file_name: str, data: list[int]) -> No
 
 
 async def seed_file_mode_final_handle(page: Page, file_name: str, file_size: int) -> None:
-    """Seed IDB final handle + vc_final cache (simulates Linux file mode after download)."""
+    """Seed IDB final handle + rc_final cache (simulates Linux file mode after download)."""
     await page.evaluate(
         """async ([name, size]) => {
           const dir = await navigator.storage.getDirectory();
@@ -1629,7 +1629,7 @@ async def seed_file_mode_final_handle(page: Page, file_name: str, file_size: int
           if (typeof w.truncate === 'function') await w.truncate(size);
           await w.close();
           const db = await new Promise((resolve, reject) => {
-            const req = indexedDB.open('VoiceCameraTransfer', 1);
+            const req = indexedDB.open('RubyCamTransfer', 1);
             req.onupgradeneeded = () => {
               if (!req.result.objectStoreNames.contains('partial')) {
                 req.result.createObjectStore('partial');
@@ -1644,17 +1644,17 @@ async def seed_file_mode_final_handle(page: Page, file_name: str, file_size: int
             tx.oncomplete = () => resolve();
             tx.onerror = () => reject(tx.error);
           });
-          localStorage.setItem('vc_final:' + name, JSON.stringify({ size, savedAt: Date.now() }));
+          localStorage.setItem('rc_final:' + name, JSON.stringify({ size, savedAt: Date.now() }));
         }""",
         [file_name, file_size],
     )
 
 
 async def seed_file_mode_final_cache(page: Page, file_name: str, file_size: int) -> None:
-    """Seed vc_final cache only (orphan complete — no IDB handle)."""
+    """Seed rc_final cache only (orphan complete — no IDB handle)."""
     await page.evaluate(
         """([name, size]) => {
-          localStorage.setItem('vc_final:' + name, JSON.stringify({ size, savedAt: Date.now() }));
+          localStorage.setItem('rc_final:' + name, JSON.stringify({ size, savedAt: Date.now() }));
         }""",
         [file_name, file_size],
     )
@@ -1705,7 +1705,7 @@ async def run_disk_deleted_final_test(
 ) -> None:
     """Final file removed from disk → probe must not skip; download restarts."""
     print("[disk-only] === deleted final file re-download ===")
-    entry = f"{base}/?vc_e2e=1"
+    entry = f"{base}/?rc_e2e=1"
     async with async_playwright() as p:
         browser = await p.chromium.launch(
             headless=True,
@@ -1755,7 +1755,7 @@ async def run_partial_complete_test(
 ) -> None:
     """Full-size .vcpartial must not show Already on disk; should finalize."""
     print("[disk-only] === partial complete (full .vcpartial, no .mp4) ===")
-    entry = f"{base}/?vc_e2e=1"
+    entry = f"{base}/?rc_e2e=1"
     temp_name = f"{file_name}.vcpartial"
     async with async_playwright() as p:
         browser = await p.chromium.launch(
@@ -1813,7 +1813,7 @@ async def run_empty_final_partial_resume_test(
 ) -> None:
     """Empty .mp4 + in-progress .vcpartial must resume, not wrong_final."""
     print("[disk-only] === empty final + partial resume ===")
-    entry = f"{base}/?vc_e2e=1"
+    entry = f"{base}/?rc_e2e=1"
     held = 3500
     async with async_playwright() as p:
         browser = await p.chromium.launch(
@@ -1846,7 +1846,7 @@ async def run_disk_skip_test(
     pin: str,
 ) -> None:
     print("[disk-only] === disk skip test (final file on disk) ===")
-    entry = f"{base}/?vc_e2e=1"
+    entry = f"{base}/?rc_e2e=1"
     async with async_playwright() as p:
         browser = await p.chromium.launch(
             headless=True,
@@ -1883,7 +1883,7 @@ async def run_orphan_partial_test(
     pin: str,
 ) -> None:
     print("[disk-only] === orphan partial test (IDB cleared, partial on disk) ===")
-    entry = f"{base}/?vc_e2e=1"
+    entry = f"{base}/?rc_e2e=1"
     held = 3500
     async with async_playwright() as p:
         browser = await p.chromium.launch(
@@ -1924,7 +1924,7 @@ async def run_cross_browser_disk_test(
 ) -> None:
     """Simulates cross-browser resume: profile A partial copied to profile B disk."""
     print("[disk-only] === cross-session disk partial (profile A -> profile B) ===")
-    entry = f"{base}/?vc_e2e=1"
+    entry = f"{base}/?rc_e2e=1"
     held_a = min(8000, file_size - 1)
     held_b = min(12500, file_size - 1)
 
