@@ -22,8 +22,8 @@
 | `unit` | JVM unit tests, no device | `./gradlew testDebugUnitTest` |
 | `transport` | Phone HTTPS + curl/adb, no browser | `./scripts/test-resume-download.sh` |
 | `disk-e2e` | Headless OPFS or disk-only Playwright | `.venv/bin/python scripts/browser_resume_e2e.py --disk-only-tests` |
-| `chrome-agent` | Headed Chrome + real FS Access / agent mirror | `VC_AGENT_DISK=1 ./scripts/test-resume-download.sh` |
-| `chaos` | Server/PIN restart, IDB clear, hard refresh | `VC_AGENT_CHAOS=1 ./scripts/test-resume-download.sh` |
+| `chrome-agent` | Headed Chrome + real FS Access / agent mirror | `RC_AGENT_DISK=1 ./scripts/test-resume-download.sh` |
+| `chaos` | Server/PIN restart, IDB clear, hard refresh | `RC_AGENT_CHAOS=1 ./scripts/test-resume-download.sh` |
 | `firefox` | Firefox disk resume | `./scripts/firefox_browser_resume.sh` |
 | `manual` | Requires human verification (Gallery, Nautilus, etc.) | — |
 
@@ -235,7 +235,7 @@
 | **Tier** | `chrome-agent` |
 | **Automation** | `existing` |
 
-**Harness:** `VC_AGENT_DISK=1 ./scripts/test-resume-download.sh`
+**Harness:** `RC_AGENT_DISK=1 ./scripts/test-resume-download.sh`
 
 **Expected**
 - Status “Resuming…”.
@@ -303,7 +303,7 @@
 | **Tier** | `chaos` |
 | **Automation** | `existing` |
 
-**Harness:** `VC_AGENT_CHAOS=1 ./scripts/test-resume-download.sh`
+**Harness:** `RC_AGENT_CHAOS=1 ./scripts/test-resume-download.sh`
 
 **Expected**
 - Partial grows after each cycle; final file after last cycle.
@@ -691,8 +691,8 @@ Minimum before release when touching listed areas:
 ```bash
 ./gradlew testDebugUnitTest
 ./scripts/test-resume-download.sh
-VC_AGENT_DISK=1 VC_FILE=VID_xxxx.mp4 ./scripts/test-resume-download.sh
-VC_AGENT_CHAOS=1 VC_FILE=VID_xxxx.mp4 ./scripts/test-resume-download.sh
+RC_AGENT_DISK=1 RC_FILE=VID_xxxx.mp4 ./scripts/test-resume-download.sh
+RC_AGENT_CHAOS=1 RC_FILE=VID_xxxx.mp4 ./scripts/test-resume-download.sh
 .venv/bin/python scripts/browser_resume_e2e.py --disk-only-tests
 .venv/bin/python scripts/browser_resume_e2e.py --backlog-tests
 python3 scripts/edge_case_http_tests.py --base https://PHONE:8443 --jar /tmp/cookies.jar --adb-serial SERIAL --file VID_xxxx.mp4

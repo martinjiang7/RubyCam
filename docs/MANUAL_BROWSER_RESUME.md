@@ -106,33 +106,33 @@ If you previously got duplicate partials (e.g. `video.vcpartial` and `video (1).
 
 ```bash
 cd RubyCam
-VC_FILE=VID_xxxx.mp4 ./scripts/agent_browser_resume.sh
+RC_FILE=VID_xxxx.mp4 ./scripts/agent_browser_resume.sh
 ```
 
 Or via the full suite:
 
 ```bash
-VC_AGENT_DISK=1 VC_FILE=VID_xxxx.mp4 ./scripts/test-resume-download.sh
+RC_AGENT_DISK=1 RC_FILE=VID_xxxx.mp4 ./scripts/test-resume-download.sh
 ```
 
 Or chaos test (server/PIN restarts, hard refresh, stale IDB, Resume clicks):
 
 ```bash
-VC_FILE=VID_xxxx.mp4 ./scripts/agent_chaos_resume.sh
+RC_FILE=VID_xxxx.mp4 ./scripts/agent_chaos_resume.sh
 ```
 
 Or via the full suite:
 
 ```bash
-VC_AGENT_CHAOS=1 VC_FILE=VID_xxxx.mp4 ./scripts/test-resume-download.sh
+RC_AGENT_CHAOS=1 RC_FILE=VID_xxxx.mp4 ./scripts/test-resume-download.sh
 ```
 
 Optional:
 
-- `VC_RESTART_CYCLES=3` — interrupt/resume cycles for agent-disk (default 3)
-- `VC_CHAOS_CYCLES=5` — chaos test cycles (default 5)
-- `VC_DEBUG=1` — always write debug artifacts even on success
-- `VC_DEBUG_DIR=/path/to/dir` — custom artifact directory
+- `RC_RESTART_CYCLES=3` — interrupt/resume cycles for agent-disk (default 3)
+- `RC_CHAOS_CYCLES=5` — chaos test cycles (default 5)
+- `RC_DEBUG=1` — always write debug artifacts even on success
+- `RC_DEBUG_DIR=/path/to/dir` — custom artifact directory
 
 ## Test pyramid
 
@@ -141,8 +141,8 @@ Full edge-case catalog (IDs, steps, automation status): [TEST_SPEC_EDGE_CASES.md
 | Tier | Command | Validates |
 |------|---------|-----------|
 | Transport | `./scripts/test-resume-download.sh` (default) | JVM + curl Range + phone cache + headless OPFS disk E2E |
-| **Chrome acceptance** | `VC_AGENT_DISK=1 ./scripts/test-resume-download.sh` | Real Chrome resume; partial/final on disk |
-| **Chaos acceptance** | `VC_AGENT_CHAOS=1 ./scripts/test-resume-download.sh` | Multi server/PIN restart, hard refresh, stale IDB, Resume button |
+| **Chrome acceptance** | `RC_AGENT_DISK=1 ./scripts/test-resume-download.sh` | Real Chrome resume; partial/final on disk |
+| **Chaos acceptance** | `RC_AGENT_CHAOS=1 ./scripts/test-resume-download.sh` | Multi server/PIN restart, hard refresh, stale IDB, Resume button |
 | **Edge-case backlog** | `python3 scripts/edge_case_http_tests.py …` / `browser_resume_e2e.py --backlog-tests` | Delete-on-phone, empty file, SI sizes, settings version, resume-before-reconnect (see [TEST_SPEC_EDGE_CASES.md](TEST_SPEC_EDGE_CASES.md)) |
 | **Firefox acceptance** | `./scripts/firefox_browser_resume.sh` | Firefox disk resume after server/PIN restart |
 
@@ -237,7 +237,7 @@ Covers: skip when final on disk (dir + file mode), cache-only complete skip, orp
 For interactive debugging only:
 
 ```bash
-VC_FILE=VID_xxxx.mp4 ./scripts/manual_browser_resume.sh
+RC_FILE=VID_xxxx.mp4 ./scripts/manual_browser_resume.sh
 ```
 
 Browser opens to login page immediately (URL visible). You click files and confirm dialogs manually.
@@ -253,5 +253,5 @@ ls -la artifacts/browser-resume-*/report.json
 ```
 
 Automated regression: `./scripts/test-resume-download.sh`  
-Chrome acceptance: `./scripts/agent_browser_resume.sh` or `VC_AGENT_DISK=1 ./scripts/test-resume-download.sh`  
+Chrome acceptance: `./scripts/agent_browser_resume.sh` or `RC_AGENT_DISK=1 ./scripts/test-resume-download.sh`  
 Firefox acceptance: `./scripts/firefox_browser_resume.sh`

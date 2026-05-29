@@ -6,8 +6,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SERIAL="${ADB_SERIAL:-3031464a50433498}"
-CYCLES="${VC_RESTART_CYCLES:-3}"
-FILE="${VC_FILE:-}"
+CYCLES="${RC_RESTART_CYCLES:-3}"
+FILE="${RC_FILE:-}"
 
 py="python3"
 if [[ -x "$ROOT/.venv/bin/python" ]]; then
@@ -33,6 +33,6 @@ args=(
   --firefox-headed
 )
 [[ -n "$FILE" ]] && args+=(--file "$FILE")
-[[ -n "${VC_PHONE_IP:-}" ]] && args+=(--phone-ip "$VC_PHONE_IP")
+[[ -n "${RC_PHONE_IP:-}" ]] && args+=(--phone-ip "$RC_PHONE_IP")
 
 exec "$py" "${args[@]}"

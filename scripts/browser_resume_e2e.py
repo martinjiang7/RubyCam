@@ -219,7 +219,7 @@ class Phone:
         self.wake()
         ip = phone_ip or self.ip()
         if not ip:
-            raise RuntimeError("could not detect phone Wi‑Fi IP (set VC_PHONE_IP)")
+            raise RuntimeError("could not detect phone Wi‑Fi IP (set RC_PHONE_IP)")
         self.cmd("reverse", "--remove", f"tcp:{self.port}")
         if self.server_on_wifi():
             if recycle:
@@ -845,7 +845,7 @@ async def run_agent_disk_browser(
     debug_dir: Optional[Path],
 ) -> None:
     print("[agent-disk] === Chrome real-disk resume test ===")
-    always_save = os.environ.get("VC_DEBUG", "") == "1"
+    always_save = os.environ.get("RC_DEBUG", "") == "1"
     bundle_dir = debug_dir or (
         ROOT / "artifacts" / f"browser-resume-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
     )
@@ -1394,7 +1394,7 @@ async def run_agent_chaos_resume(
     stale IDB handles, Resume-button clicks — simulates real user recovery.
     """
     print("[agent-chaos] === Chrome chaos resume test (server/PIN/interrupt cycles) ===")
-    always_save = os.environ.get("VC_DEBUG", "") == "1"
+    always_save = os.environ.get("RC_DEBUG", "") == "1"
     bundle_dir = debug_dir or (
         ROOT / "artifacts" / f"browser-chaos-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
     )
@@ -2210,7 +2210,7 @@ def main() -> int:
     if args.agent_chaos:
         args.agent_disk = True
         if args.cycles == 3:
-            args.cycles = int(os.environ.get("VC_CHAOS_CYCLES", "5"))
+            args.cycles = int(os.environ.get("RC_CHAOS_CYCLES", "5"))
         if not args.headed:
             args.headed = True
             print("[browser-e2e] --agent-chaos implies --headed", file=sys.stderr)

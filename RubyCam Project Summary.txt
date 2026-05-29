@@ -1,5 +1,5 @@
 RubyCam — Project Summary
-Last updated: 2026-05-25 (version 6.4.23, versionCode 68)
+Last updated: 2026-05-28 (version 7.1.0, versionCode 80)
 
 ================================================================================
 What you wanted
@@ -9,7 +9,7 @@ with no internet connection required, that saves photos and videos to the same
 gallery folder as the built-in camera (DCIM/RubyCam).
 
 ================================================================================
-What the app does today (v6.4.23)
+What the app does today (v7.1.0)
 ================================================================================
 
 1. Hands-free voice control (offline, Mandarin)
@@ -112,7 +112,7 @@ What the app does today (v6.4.23)
    - **Download-all:** plain ZIP streamed on the fly (no temp cache on phone);
      restarts from scratch if interrupted; phone files deleted only after
      POST `/download-all/complete`
-   - **Individual file downloads (browser, v6.4.23):**
+   - **Individual file downloads (browser, v7.1.0):**
      - HTTP Range + ETag/If-Range; server-side plain `.part` cache (TransferFileCache.kt)
      - In-progress PC files use `{name}.vcpartial`; finalize copies to `.mp4` (Linux
        file mode cannot rely on `handle.move()` in Downloads)
@@ -133,20 +133,19 @@ What the app does today (v6.4.23)
 ================================================================================
 Version history (high level)
 ================================================================================
-v3 (2026-05-15): Quiet logging cleanup; APK RubyCam-v3-release.
+v7.1.0 (2026-05-28): versionCode 80 — **RubyCam protocol rebrand (phase 5):**
+  - HTTP headers `X-RubyCam-*`; IndexedDB `RubyCamTransfer`; picker ids `rubycam-*`
+  - Browser storage keys `rc_*` (session, resume, final, E2E flags)
+  - Test harness env vars renamed `VC_*` → `RC_*`; keystore file `rubycam-release.jks`
+  - Users must clear browser site data after upgrade (in-progress downloads reset)
 
-v4.x: Camera2 record module, dual-stream UHD + YUV for person-auto, embedded
-PreviewView/TextureView preview, buffer-axis FIT_CENTER, MediaStore mux path.
+v7.0.0 (2026-05-28): versionCode 79 — **VoiceCamera → RubyCam rebrand (phases 1–4):**
+  - App name RubyCam; package `com.example.rubycam`; DCIM/RubyCam/ media path
+  - mDNS hostname `rubycam-xxxx.local`; new applicationId (side-by-side install only)
+  - Bug fixes: resume-before-reconnect, browser delete on phone, settings version line
 
-v4.7.7 (2026-05-17): versionCode 26 — embedded TextureView preview transform
-(buffer-axis FIT_CENTER, rotation 0); orientationHint for saved playback.
-
-v5.0.0 (2026-05-20): versionCode 27 — **major Camera2 migration complete:**
-  - Idle preview fully on Camera2 (CameraX removed from runtime path)
-  - Preview aspect 16:9 ↔ 4:3 only (Full mode removed)
-  - Aspect-matched recording (16:9 UHD / 4:3 max 4:3)
-  - Person detection via PreviewFramePersonAnalyzer (TextureView getBitmap)
-    for idle and in-recording; no parallel YUV analysis stream on record session
+v6.4.33 (2026-05-25): versionCode 78 — resume-before-reconnect JS fix; browser delete
+  removes MediaStore + physical file; settings dialog shows version
 
 v6.4.23 (2026-05-25): versionCode 68 — **browser download stability (Linux file mode):**
   - Refresh + resume: permission re-request on click; no stacked file pickers
@@ -214,6 +213,21 @@ v5.1.0 (2026-05-21): versionCode 28 —
   - Person detection sensitivity: High / Medium / Low in Settings
   - Scrollable Settings dialog
 
+v5.0.0 (2026-05-20): versionCode 27 — **major Camera2 migration complete:**
+  - Idle preview fully on Camera2 (CameraX removed from runtime path)
+  - Preview aspect 16:9 ↔ 4:3 only (Full mode removed)
+  - Aspect-matched recording (16:9 UHD / 4:3 max 4:3)
+  - Person detection via PreviewFramePersonAnalyzer (TextureView getBitmap)
+    for idle and in-recording; no parallel YUV analysis stream on record session
+
+v4.7.7 (2026-05-17): versionCode 26 — embedded TextureView preview transform
+(buffer-axis FIT_CENTER, rotation 0); orientationHint for saved playback.
+
+v4.x: Camera2 record module, dual-stream UHD + YUV for person-auto, embedded
+PreviewView/TextureView preview, buffer-axis FIT_CENTER, MediaStore mux path.
+
+v3 (2026-05-15): Quiet logging cleanup; APK RubyCam-v3-release.
+
 Frozen backups: /home/ai/RubyCam-backups/
   RubyCam-5.0.0-20260520/
   RubyCam-4.7.7-20260517/
@@ -260,7 +274,7 @@ scripts/browser_resume_e2e.py   — Playwright disk-only + resume E2E
 scripts/agent_chaos_resume.sh   — Chaos test (refresh, stale IDB, PIN restart)
 docs/MANUAL_BROWSER_RESUME.md   — Manual + automated browser resume release gate
 activity_main.xml               — previewContainer + TextureView, top bar, status
-app/build.gradle.kts            — version 6.4.23; prepareVoskModel; release signing
+app/build.gradle.kts            — version 7.1.0; prepareVoskModel; release signing
 
 Permissions: CAMERA, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, INTERNET,
 ACCESS_WIFI_STATE, WRITE_EXTERNAL_STORAGE (maxSdk 28)
@@ -274,4 +288,4 @@ Signing: keystore.properties + keystore/rubycam-release.jks
 
 Release gate (browser JS changes):
   .venv/bin/python scripts/browser_resume_e2e.py --disk-only-tests
-  VC_AGENT_CHAOS=1 ./scripts/test-resume-download.sh   # optional full chaos
+  RC_AGENT_CHAOS=1 ./scripts/test-resume-download.sh   # optional full chaos

@@ -7,10 +7,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SERIAL="${ADB_SERIAL:-3031464a50433498}"
-PORT="${VC_PORT:-8443}"
-CYCLES="${VC_RESTART_CYCLES:-3}"
-BROWSER="${VC_BROWSER:-both}"
-FILE="${VC_FILE:-}"
+PORT="${RC_PORT:-8443}"
+CYCLES="${RC_RESTART_CYCLES:-3}"
+BROWSER="${RC_BROWSER:-both}"
+FILE="${RC_FILE:-}"
 
 py="python3"
 if [[ -x "$ROOT/.venv/bin/python" ]]; then
@@ -43,6 +43,6 @@ args=(
   --manual
 )
 [[ -n "$FILE" ]] && args+=(--file "$FILE")
-[[ -n "${VC_PHONE_IP:-}" ]] && args+=(--phone-ip "$VC_PHONE_IP")
+[[ -n "${RC_PHONE_IP:-}" ]] && args+=(--phone-ip "$RC_PHONE_IP")
 
 exec "$py" "${args[@]}"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end plain-byte resume download test: phone HTTPS server + HTTP Range.
 # Browser: headless OPFS E2E by default. For agent-driven disk acceptance testing:
-#   VC_AGENT_DISK=1 ./scripts/test-resume-download.sh
+#   RC_AGENT_DISK=1 ./scripts/test-resume-download.sh
 # See docs/MANUAL_BROWSER_RESUME.md (required release gate for browser JS changes).
 set -euo pipefail
 
@@ -11,12 +11,12 @@ cd "$ROOT"
 ADB="${ADB:-adb}"
 SERIAL="${ADB_SERIAL:-3031464a50433498}"
 ADB=("$ADB" -s "$SERIAL")
-PORT="${VC_PORT:-8443}"
-BTN_X="${VC_BTN_X:-996}"
-BTN_Y="${VC_BTN_Y:-156}"
+PORT="${RC_PORT:-8443}"
+BTN_X="${RC_BTN_X:-996}"
+BTN_Y="${RC_BTN_Y:-156}"
 PACKAGE="com.example.rubycam"
 
-PHONE_IP="${VC_PHONE_IP:-$("${ADB[@]}" shell ip -4 addr show wlan0 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1 | tr -d '\r')}"
+PHONE_IP="${RC_PHONE_IP:-$("${ADB[@]}" shell ip -4 addr show wlan0 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1 | tr -d '\r')}"
 COOKIE_JAR="$(mktemp)"
 TMP_DIR="$(mktemp -d)"
 UI_DUMP="/sdcard/rc-ui.xml"
@@ -97,13 +97,13 @@ read_pin_from_ui() {
 
 ensure_server() {
   if [[ -z "$PHONE_IP" ]]; then
-    fail "could not detect phone Wi‑Fi IP (set VC_PHONE_IP)"
+    fail "could not detect phone Wi‑Fi IP (set RC_PHONE_IP)"
   fi
   "${ADB[@]}" reverse --remove "tcp:${PORT}" 2>/dev/null || true
 
   if server_on_wifi; then
     log "HTTPS server already listening on Wi‑Fi"
-    if [[ -z "${VC_PIN:-}" ]]; then
+    if [[ -z "${RC_PIN:-}" ]]; then
       log "Recycling server to show PIN dialog ..."
       stop_server
       start_server
@@ -122,8 +122,8 @@ ensure_server() {
 }
 
 resolve_pin() {
-  if [[ -n "${VC_PIN:-}" ]]; then
-    printf '%s' "$VC_PIN"
+  if [[ -n "${RC_PIN:-}" ]]; then
+    printf '%s' "$RC_PIN"
     return
   fi
   local pin=""
@@ -132,7 +132,7 @@ resolve_pin() {
     [[ -n "$pin" ]] && break
     sleep 1
   done
-  [[ -n "$pin" ]] || fail "could not read PIN from phone UI — set VC_PIN=xxxx"
+  [[ -n "$pin" ]] || fail "could not read PIN from phone UI — set RC_PIN=xxxx"
   log "Read PIN from phone dialog"
   printf '%s' "$pin"
 }
@@ -149,14 +149,14 @@ resolve_pin_different_from() {
     fi
     sleep 1
   done
-  fail "PIN unchanged after restart ($old_pin) — dismiss dialog and retry, or set VC_PIN"
+  fail "PIN unchanged after restart ($old_pin) — dismiss dialog and retry, or set RC_PIN"
 }
 
 run_http_tests() {
   local base pin file file_url headers total plain_len full
-  base="${VC_BASE:-https://${PHONE_IP}:${PORT}}"
+  base="${RC_BASE:-https://${PHONE_IP}:${PORT}}"
   pin="$(resolve_pin)"
-  export VC_PIN="$pin"
+  export RC_PIN="$pin"
 
   log "Authenticating at $base ..."
   local auth_code
@@ -164,13 +164,13 @@ run_http_tests() {
     -X POST "$base/auth" -d "pin=$pin" -H 'Content-Type: application/x-www-form-urlencoded')"
   [[ "$auth_code" == "302" || "$auth_code" == "200" ]] || fail "auth HTTP $auth_code"
 
-  file="${VC_FILE:-}"
+  file="${RC_FILE:-}"
   if [[ -z "$file" ]]; then
     file="$("${curl_k[@]}" -b "$COOKIE_JAR" "$base/" \
       | sed -n "s/.*href='\\/file\\/\\([^']*\\)'.*/\\1/p" \
       | python3 -c 'import sys,urllib.parse; names=[urllib.parse.unquote(l.strip()) for l in sys.stdin if l.strip()]; print(names[-1] if names else "")')"
   fi
-  [[ -n "$file" ]] || fail "No file in listing; record something on the phone or set VC_FILE"
+  [[ -n "$file" ]] || fail "No file in listing; record something on the phone or set RC_FILE"
 
   file_url="$base/file/$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1]))' "$file")"
   log "Testing file: $file"
@@ -252,7 +252,7 @@ PY
   log "Testing multi-restart resume (plain bytes, new PIN each cycle) ..."
   local partial_off=3500
   local step=4500
-  local cycles="${VC_RESTART_CYCLES:-3}"
+  local cycles="${RC_RESTART_CYCLES:-3}"
   local pin_prev="$pin"
   local held="$partial_off"
   if [[ "$total" -gt "$((partial_off + step * (cycles - 1)))" ]]; then
@@ -323,7 +323,7 @@ PY
     PYTHONPATH="$ROOT/scripts" python3 "$ROOT/scripts/live_restart_resume_test.py" \
       "$TMP_DIR/restart-config.json" resume \
       || fail "final full resume failed after $cycles cycles"
-    export VC_PIN="$pin_new"
+    export RC_PIN="$pin_new"
   else
     log "Skipping multi-restart test (file too small for $cycles cycles)"
   fi
@@ -340,9 +340,9 @@ run_jvm_tests() {
 
 run_edge_case_http_tests() {
   local base pin file
-  base="${VC_BASE:-https://${PHONE_IP}:${PORT}}"
+  base="${RC_BASE:-https://${PHONE_IP}:${PORT}}"
   pin="$(resolve_pin)"
-  file="${VC_FILE:-}"
+  file="${RC_FILE:-}"
   log "Running edge-case HTTP/adb tests (see docs/TEST_SPEC_EDGE_CASES.md) ..."
   python3 "$ROOT/scripts/edge_case_http_tests.py" \
     --base "$base" \
@@ -364,32 +364,32 @@ run_backlog_browser_tests() {
     py="$ROOT/.venv/bin/python"
   fi
   log "Running backlog browser tests (resume-before-reconnect, per-row controls) ..."
-  unset VC_PIN
+  unset RC_PIN
   "$py" "$ROOT/scripts/browser_resume_e2e.py" \
     --serial "$SERIAL" \
-    --file "${VC_FILE:-}" \
+    --file "${RC_FILE:-}" \
     --backlog-tests \
-    ${VC_PHONE_IP:+--phone-ip "$VC_PHONE_IP"} \
+    ${RC_PHONE_IP:+--phone-ip "$RC_PHONE_IP"} \
     || fail "backlog browser tests failed"
 }
 
 run_agent_disk_browser_tests() {
   log "Running agent-driven disk resume test (see docs/MANUAL_BROWSER_RESUME.md) ..."
-  VC_BROWSER="${VC_BROWSER:-chromium}" VC_RESTART_CYCLES="${VC_RESTART_CYCLES:-3}" \
+  RC_BROWSER="${RC_BROWSER:-chromium}" RC_RESTART_CYCLES="${RC_RESTART_CYCLES:-3}" \
     "$ROOT/scripts/agent_browser_resume.sh" \
     || fail "agent disk browser resume test failed"
 }
 
 run_agent_chaos_browser_tests() {
   log "Running agent chaos resume test (server/PIN cycles, stale IDB, Resume clicks) ..."
-  VC_CHAOS_CYCLES="${VC_CHAOS_CYCLES:-5}" \
+  RC_CHAOS_CYCLES="${RC_CHAOS_CYCLES:-5}" \
     "$ROOT/scripts/agent_chaos_resume.sh" \
     || fail "agent chaos browser resume test failed"
 }
 
 run_manual_browser_tests() {
-  log "DEPRECATED: use VC_AGENT_DISK=1 instead (see docs/MANUAL_BROWSER_RESUME.md) ..."
-  VC_BROWSER="${VC_BROWSER:-both}" VC_RESTART_CYCLES="${VC_RESTART_CYCLES:-3}" \
+  log "DEPRECATED: use RC_AGENT_DISK=1 instead (see docs/MANUAL_BROWSER_RESUME.md) ..."
+  RC_BROWSER="${RC_BROWSER:-both}" RC_RESTART_CYCLES="${RC_RESTART_CYCLES:-3}" \
     "$ROOT/scripts/manual_browser_resume.sh" \
     || fail "manual browser resume test failed"
 }
@@ -406,13 +406,13 @@ run_browser_e2e_tests() {
     py="$ROOT/.venv/bin/python"
   fi
   log "Running browser resume E2E (Chrome + Firefox) ..."
-  # Read fresh PIN — VC_PIN may be stale after multi-restart HTTP tests.
-  unset VC_PIN
+  # Read fresh PIN — RC_PIN may be stale after multi-restart HTTP tests.
+  unset RC_PIN
   "$py" "$ROOT/scripts/browser_resume_e2e.py" \
     --serial "$SERIAL" \
-    --file "${VC_FILE:-}" \
-    --cycles "${VC_RESTART_CYCLES:-3}" \
-    ${VC_PHONE_IP:+--phone-ip "$VC_PHONE_IP"} \
+    --file "${RC_FILE:-}" \
+    --cycles "${RC_RESTART_CYCLES:-3}" \
+    ${RC_PHONE_IP:+--phone-ip "$RC_PHONE_IP"} \
     || fail "browser resume E2E failed"
 }
 
@@ -428,12 +428,12 @@ run_disk_only_e2e_tests() {
     py="$ROOT/.venv/bin/python"
   fi
   log "Running disk-only browser tests (skip/resume assertions) ..."
-  unset VC_PIN
+  unset RC_PIN
   "$py" "$ROOT/scripts/browser_resume_e2e.py" \
     --serial "$SERIAL" \
-    --file "${VC_FILE:-}" \
+    --file "${RC_FILE:-}" \
     --disk-only-tests \
-    ${VC_PHONE_IP:+--phone-ip "$VC_PHONE_IP"} \
+    ${RC_PHONE_IP:+--phone-ip "$RC_PHONE_IP"} \
     || fail "disk-only browser tests failed"
 }
 
@@ -442,11 +442,11 @@ main() {
   run_jvm_tests
   run_http_tests
   run_edge_case_http_tests
-  if [[ "${VC_AGENT_CHAOS:-}" == "1" ]]; then
+  if [[ "${RC_AGENT_CHAOS:-}" == "1" ]]; then
     run_agent_chaos_browser_tests
-  elif [[ "${VC_AGENT_DISK:-}" == "1" ]]; then
+  elif [[ "${RC_AGENT_DISK:-}" == "1" ]]; then
     run_agent_disk_browser_tests
-  elif [[ "${VC_MANUAL_BROWSER:-}" == "1" ]]; then
+  elif [[ "${RC_MANUAL_BROWSER:-}" == "1" ]]; then
     run_manual_browser_tests
   else
     run_browser_e2e_tests
