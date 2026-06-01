@@ -59,22 +59,29 @@ class VoskVoiceHelper(
      * Stops [SpeechService] and runs a dedicated [AudioRecord] that writes 16 kHz mono PCM to
      * [aacSidecarFile] (`.vca1` live AAC) and feeds the same samples to [Recognizer] so 「停止录像」
      * still works while CameraX records **video-only** (no second mic consumer).
+     *
+     * @param recordAudio when false, feeds [Recognizer] only (timelapse — no AAC sidecar).
      */
-    fun startSharedMicForVideo(aacSidecarFile: File): Boolean {
+    fun startSharedMicForVideo(aacSidecarFile: File, recordAudio: Boolean = true): Boolean {
         synchronized(this) {
             if (sharedMicThread != null) return false
         }
         if (recognizer == null) return false
         suspendMicForVideoRecording()
-        try {
-            if (aacSidecarFile.exists()) aacSidecarFile.delete()
-            aacSidecarFile.parentFile?.mkdirs()
-            liveAacRecorder = LiveAacStreamRecorder(aacSidecarFile)
-        } catch (e: Exception) {
-            liveAacRecorder = null
-            resumeListeningAfterVideo()
-            return false
-        }
+        val aacOut =
+            if (recordAudio) {
+                try {
+                    if (aacSidecarFile.exists()) aacSidecarFile.delete()
+                    aacSidecarFile.parentFile?.mkdirs()
+                    LiveAacStreamRecorder(aacSidecarFile)
+                } catch (e: Exception) {
+                    resumeListeningAfterVideo()
+                    return false
+                }
+            } else {
+                null
+            }
+        liveAacRecorder = aacOut
         sharedMicStop = false
         val thread =
             Thread(

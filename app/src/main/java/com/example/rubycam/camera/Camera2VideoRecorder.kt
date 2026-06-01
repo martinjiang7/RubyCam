@@ -72,6 +72,8 @@ class Camera2VideoRecorder(context: Context) {
         val analysisSize: Size? = null,
         /** HAL size for optional TextureView preview surface (decoupled from [videoSize]). */
         val previewSize: Size? = null,
+        /** When set, [MediaRecorder.setCaptureRate] captures frames at this rate (timelapse). */
+        val captureFps: Double? = null,
     ) {
         override fun toString(): String {
             val analysisTag =
@@ -533,6 +535,7 @@ class Camera2VideoRecorder(context: Context) {
             setVideoEncoder(MediaRecorder.VideoEncoder.H264)
             setVideoSize(config.videoSize.width, config.videoSize.height)
             setVideoFrameRate(config.frameRate)
+            config.captureFps?.let { setCaptureRate(it) }
             setVideoEncodingBitRate(config.bitrate)
             setOrientationHint(config.orientationHint)
             setOutputFile(file.absolutePath)

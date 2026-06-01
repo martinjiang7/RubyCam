@@ -29,10 +29,12 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -128,6 +130,7 @@ class MainActivity : AppCompatActivity() {
     private fun endVideoCaptureStartup() {
         videoCaptureInProgress = false
         updatePreviewAspectButton()
+        updateScreenDimmerBlocked()
     }
 
     private fun stopActiveVideoRecording() {
@@ -149,7 +152,9 @@ class MainActivity : AppCompatActivity() {
     private var remoteTogglePending = false
     private var lastRemoteToggleClickMs = 0L
     private var remoteConnectionDialog: AlertDialog? = null
+    private var settingsDialog: AlertDialog? = null
     private val keepAwakeWhenCharging = KeepAwakeWhenCharging(this)
+    private val screenIdleDimmer = ScreenIdleDimmer(this)
     /** Pulses the yellow highlight behind [binding.btnRemote] while remote transfer is ON. */
     private var remotePulseAnimator: ValueAnimator? = null
 
@@ -159,6 +164,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingVideoDisplayName: String? = null
     /** Android 10+ pending MediaStore row — [finalizeRecordedVideo] muxes here when the HAL allows. */
     private var pendingVideoPublishUri: Uri? = null
+    /** True when the active/pending capture uses timelapse (video-only, no audio mux). */
+    private var pendingVideoTimelapse = false
 
     private val photoPublishExecutor = Executors.newSingleThreadExecutor()
     private var listeningResumeRunnable: Runnable? = null
@@ -242,6 +249,25 @@ class MainActivity : AppCompatActivity() {
         get() = PreviewAspectMode.fromPref(prefs().getString(PREF_PREVIEW_ASPECT, null))
         set(value) {
             prefs().edit().putString(PREF_PREVIEW_ASPECT, value.prefValue).apply()
+        }
+
+    private var timelapseEnabled: Boolean
+        get() = prefs().getBoolean(PREF_TIMELAPSE_ENABLED, false)
+        set(value) {
+            prefs().edit().putBoolean(PREF_TIMELAPSE_ENABLED, value).apply()
+        }
+
+    private var timelapseIntervalSec: Float
+        get() =
+            prefs().getFloat(PREF_TIMELAPSE_INTERVAL_SEC, DEFAULT_TIMELAPSE_INTERVAL_SEC)
+                .coerceIn(MIN_TIMELAPSE_INTERVAL_SEC, MAX_TIMELAPSE_INTERVAL_SEC)
+        set(value) {
+            prefs().edit()
+                .putFloat(
+                    PREF_TIMELAPSE_INTERVAL_SEC,
+                    value.coerceIn(MIN_TIMELAPSE_INTERVAL_SEC, MAX_TIMELAPSE_INTERVAL_SEC),
+                )
+                .apply()
         }
 
     /** Saved STREAM_MUSIC volume to restore after feedback finishes. */
@@ -418,10 +444,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun wireTopBarButtons() {
-        binding.btnSettings.setOnClickListener { showSettingsDialog() }
-        binding.btnPreviewAspect.setOnClickListener { cyclePreviewAspectMode() }
-        binding.btnCameraSwitch.setOnClickListener { cycleCamera() }
-        binding.btnRemote.setOnClickListener { onRemoteToggleClicked() }
+        binding.btnSettings.setOnClickListener {
+            screenIdleDimmer.notifyUserActivity()
+            showSettingsDialog()
+        }
+        binding.btnPreviewAspect.setOnClickListener {
+            screenIdleDimmer.notifyUserActivity()
+            cyclePreviewAspectMode()
+        }
+        binding.btnCameraSwitch.setOnClickListener {
+            screenIdleDimmer.notifyUserActivity()
+            cycleCamera()
+        }
+        binding.btnRemote.setOnClickListener {
+            screenIdleDimmer.notifyUserActivity()
+            onRemoteToggleClicked()
+        }
     }
 
     private fun cyclePreviewAspectMode() {
@@ -656,6 +694,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onPreviewTapped() {
+        screenIdleDimmer.notifyUserActivity()
         if (isVideoRecording()) {
             stopActiveVideoRecording()
         } else {
@@ -911,13 +950,20 @@ class MainActivity : AppCompatActivity() {
                     voskVoiceHelper?.shutdown()
                     voskVoiceHelper = null
                 },
-                onPhoto = { capturePhoto() },
+                onPhoto = {
+                    screenIdleDimmer.notifyUserActivity()
+                    capturePhoto()
+                },
                 onStartVideo = {
+                    screenIdleDimmer.notifyUserActivity()
                     if (!isVideoRecording()) {
                         startVideoRecording()
                     }
                 },
-                onStopVideo = { stopActiveVideoRecording() },
+                onStopVideo = {
+                    screenIdleDimmer.notifyUserActivity()
+                    stopActiveVideoRecording()
+                },
             )
         voskVoiceHelper?.prepareAndStart()
     }
@@ -1216,6 +1262,7 @@ class MainActivity : AppCompatActivity() {
         personWatchdog?.resetTimers()
 
         videoCaptureInProgress = true
+        updateScreenDimmerBlocked()
         // Play "开始录像" first so the announcement is NOT captured by the mic.
         videoStartPending = true
         updatePreviewAspectButton()
@@ -1239,6 +1286,7 @@ class MainActivity : AppCompatActivity() {
     private fun startVideoRecordingAuto() {
         if (!cameraStarted) return
         if (!autoPersonRecordEnabled) return
+        if (timelapseEnabled) return
         if (isCaptureBusy()) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
@@ -1255,6 +1303,7 @@ class MainActivity : AppCompatActivity() {
         setStatusTextRes(R.string.status_person_auto_start)
 
         videoCaptureInProgress = true
+        updateScreenDimmerBlocked()
         videoStartPending = true
         updatePreviewAspectButton()
         playVoiceClipThenRun(R.raw.voice_start_video) {
@@ -1289,7 +1338,12 @@ class MainActivity : AppCompatActivity() {
         restoreIdleAttempt = 0
         recordingStartMode =
             if (autoStarted) RecordingStartMode.PERSON_AUTO else RecordingStartMode.MANUAL
-        if (voskVoiceHelper?.startSharedMicForVideo(audioSidecar) != true) {
+        pendingVideoTimelapse = timelapseEnabled
+        updateScreenDimmerBlocked()
+        val recordAudio = !timelapseEnabled
+        if (voskVoiceHelper?.startSharedMicForVideo(audioSidecar, recordAudio = recordAudio) != true) {
+            pendingVideoTimelapse = false
+            updateScreenDimmerBlocked()
             recordingStartMode = null
             abandonPendingVideoMediaUri()
             clearPendingVideoFiles()
@@ -1342,6 +1396,8 @@ class MainActivity : AppCompatActivity() {
         torchKeepOn = false
         setTorch(false)
         recordingStartMode = null
+        pendingVideoTimelapse = false
+        updateScreenDimmerBlocked()
         currentRecordPath = null
         endVideoCaptureStartup()
         restoreIdlePreviewAfterRecording()
@@ -1502,11 +1558,12 @@ class MainActivity : AppCompatActivity() {
                     "recording aspect=${previewAspectMode.name} ratio=$recordAspect",
                 )
                 photoPublishExecutor.execute {
-                    val config =
+                    val baseConfig =
                         recorder.resolveVideoConfig(
                             aspectRatio = recordAspect,
                             tier = captureResolutionTier,
                         )
+                    val config = applyTimelapseCaptureConfig(baseConfig)
                     runOnUiThread {
                         if (pendingVideoFile !== videoFile) {
                             restoreIdlePreviewAfterRecording()
@@ -1553,14 +1610,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyTimelapseCaptureConfig(
+        config: Camera2VideoRecorder.VideoConfig?,
+    ): Camera2VideoRecorder.VideoConfig? {
+        if (config == null || !timelapseEnabled) return config
+        val captureFps = 1.0 / timelapseIntervalSec.toDouble()
+        return config.copy(captureFps = captureFps)
+    }
+
     private fun onVideoRecordingStarted(autoStarted: Boolean) {
+        updateScreenDimmerBlocked()
         setTopBarVideoRecording(true)
         if (canDimVideoTorch) {
             torchKeepOn = true
             setTorch(true)
         }
         setStatusTextRes(
-            if (autoStarted) R.string.status_video_started_auto else R.string.status_video_started,
+            when {
+                pendingVideoTimelapse -> R.string.status_video_timelapse_started
+                autoStarted -> R.string.status_video_started_auto
+                else -> R.string.status_video_started
+            },
         )
     }
 
@@ -1580,10 +1650,26 @@ class MainActivity : AppCompatActivity() {
         val audioSidecar = pendingAudioSidecar
         val displayName = pendingVideoDisplayName
         val targetPublishUri = pendingVideoPublishUri
+        val wasTimelapse = pendingVideoTimelapse
         pendingVideoPublishUri = null
         clearPendingVideoFiles()
+        updateScreenDimmerBlocked()
         restoreIdlePreviewAfterRecording()
-        if (vf == null || audioSidecar == null || displayName == null) {
+        if (vf == null || displayName == null) {
+            deletePendingVideoPublishUri(targetPublishUri)
+            photoPublishExecutor.execute {
+                voskVoiceHelper?.stopSharedMicCaptureForVideo()
+                runOnUiThread {
+                    voskVoiceHelper?.resumeListeningAfterVideo()
+                    if (hadError && errText != null) {
+                        setStatusText(getString(R.string.status_error, errText))
+                    }
+                    scheduleReturnToListeningPrompt()
+                }
+            }
+            return
+        }
+        if (!wasTimelapse && audioSidecar == null) {
             deletePendingVideoPublishUri(targetPublishUri)
             photoPublishExecutor.execute {
                 voskVoiceHelper?.stopSharedMicCaptureForVideo()
@@ -1607,21 +1693,23 @@ class MainActivity : AppCompatActivity() {
             targetPublishUri,
             hadError,
             errText,
+            isTimelapse = wasTimelapse,
         )
     }
 
     private fun finalizeRecordedVideo(
         vf: File,
-        audioSidecar: File,
+        audioSidecar: File?,
         displayName: String,
         publishUri: Uri?,
         hadError: Boolean,
         errText: String?,
+        isTimelapse: Boolean,
     ) {
         photoPublishExecutor.execute {
             val stopDcimT0 = SystemClock.elapsedRealtime()
             voskVoiceHelper?.stopSharedMicCaptureForVideo()
-            if (!hadError) {
+            if (!hadError && !isTimelapse) {
                 runOnUiThread { playVoiceClip(R.raw.voice_video_done) }
             }
             var published = false
@@ -1629,6 +1717,9 @@ class MainActivity : AppCompatActivity() {
                 publishUri != null &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
             ) {
+                if (isTimelapse) {
+                    published = copyVideoFileToPendingUri(vf, publishUri)
+                } else {
                 val muxed = File(cacheDir, "rc_m_${System.nanoTime()}.mp4")
                 try {
                     var wroteToUri = false
@@ -1637,7 +1728,7 @@ class MainActivity : AppCompatActivity() {
                             wroteToUri =
                                 VideoPcmAacMuxer.muxToParcelFileDescriptor(
                                     vf,
-                                    audioSidecar,
+                                    audioSidecar!!,
                                     pfd,
                                 )
                         }
@@ -1650,7 +1741,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     if (!wroteToUri) {
                         val muxOk =
-                            VideoPcmAacMuxer.mux(vf, audioSidecar, muxed) &&
+                            VideoPcmAacMuxer.mux(vf, audioSidecar!!, muxed) &&
                                 muxed.exists() &&
                                 muxed.length() > 0L
                         if (muxOk) {
@@ -1683,6 +1774,7 @@ class MainActivity : AppCompatActivity() {
                     } catch (_: Throwable) {
                     }
                 }
+                }
                 if (!published) {
                     try {
                         contentResolver.delete(publishUri, null, null)
@@ -1691,13 +1783,17 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             if (!published && !hadError) {
+                published =
+                    if (isTimelapse) {
+                        publishMp4FromFile(vf, displayName)
+                    } else {
                 val muxed = File(cacheDir, "rc_m_${System.currentTimeMillis()}.mp4")
                 val muxOk =
-                    VideoPcmAacMuxer.mux(vf, audioSidecar, muxed) &&
+                    VideoPcmAacMuxer.mux(vf, audioSidecar!!, muxed) &&
                         muxed.exists() &&
                         muxed.length() > 0L
                 val src = if (muxOk) muxed else vf
-                published =
+                val ok =
                     try {
                         publishMp4FromFile(src, displayName)
                     } catch (e: Exception) {
@@ -1710,6 +1806,8 @@ class MainActivity : AppCompatActivity() {
                     } catch (_: Throwable) {
                     }
                 }
+                ok
+                    }
             }
             Log.i(TAG, "stop→dcim ms=${SystemClock.elapsedRealtime() - stopDcimT0}")
             try {
@@ -1717,7 +1815,7 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Throwable) {
             }
             try {
-                audioSidecar.delete()
+                audioSidecar?.delete()
             } catch (_: Throwable) {
             }
             runOnUiThread {
@@ -1738,6 +1836,36 @@ class MainActivity : AppCompatActivity() {
         pendingVideoFile = null
         pendingAudioSidecar = null
         pendingVideoDisplayName = null
+        pendingVideoTimelapse = false
+    }
+
+    private fun copyVideoFileToPendingUri(videoFile: File, publishUri: Uri): Boolean {
+        if (!videoFile.exists() || videoFile.length() == 0L) return false
+        return try {
+            contentResolver.openOutputStream(publishUri)?.use { out ->
+                videoFile.inputStream().use { input -> input.copyTo(out) }
+            } ?: return false
+            contentResolver.update(
+                publishUri,
+                ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                },
+                null,
+                null,
+            )
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "copyVideoFileToPendingUri failed", e)
+            false
+        }
+    }
+
+    private fun updateScreenDimmerBlocked() {
+        screenIdleDimmer.setBlocked(
+            isCaptureBusy() ||
+                remoteConnectionDialog?.isShowing == true ||
+                settingsDialog?.isShowing == true,
+        )
     }
 
     private fun createPendingVideoMediaUri(displayName: String): Uri? {
@@ -2146,8 +2274,13 @@ class MainActivity : AppCompatActivity() {
                 .setTitle(R.string.remote_connection_title)
                 .setView(ll)
                 .setPositiveButton(R.string.settings_close, null)
-                .setOnDismissListener { remoteConnectionDialog = null }
+                .setOnDismissListener {
+                    remoteConnectionDialog = null
+                    updateScreenDimmerBlocked()
+                    screenIdleDimmer.notifyUserActivity()
+                }
                 .show()
+        updateScreenDimmerBlocked()
     }
 
     private fun dismissRemoteConnectionDialog() {
@@ -2237,6 +2370,41 @@ class MainActivity : AppCompatActivity() {
         ll.addView(audioFeedbackRow)
         addLine(getString(R.string.settings_audio_feedback_hint))
 
+        addLine(getString(R.string.settings_timelapse), big = true)
+        val timelapseRow =
+            CheckBox(this).apply {
+                text = getString(R.string.settings_timelapse_enable)
+                isChecked = timelapseEnabled
+                isEnabled = !isCaptureBusy()
+            }
+        ll.addView(timelapseRow)
+        val intervalInput =
+            EditText(this).apply {
+                setText(
+                    if (timelapseIntervalSec % 1f == 0f) {
+                        timelapseIntervalSec.toInt().toString()
+                    } else {
+                        timelapseIntervalSec.toString()
+                    },
+                )
+                inputType = android.text.InputType.TYPE_CLASS_NUMBER or
+                    android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+                hint = getString(R.string.settings_timelapse_interval_hint)
+            }
+        ll.addView(intervalInput)
+        addLine(getString(R.string.settings_timelapse_hint))
+        timelapseRow.setOnCheckedChangeListener { _, checked ->
+            timelapseEnabled = checked
+            intervalInput.isEnabled = checked && !isCaptureBusy()
+            autoPersonRow.isEnabled = !checked && !isCaptureBusy()
+            if (checked && autoPersonRow.isChecked) {
+                autoPersonRecordEnabled = false
+                autoPersonRow.isChecked = false
+            }
+        }
+        intervalInput.isEnabled = timelapseEnabled && !isCaptureBusy()
+        autoPersonRow.isEnabled = !timelapseEnabled && !isCaptureBusy()
+
         addLine(getString(R.string.settings_capture_resolution), big = true)
         val resolutionGroup = android.widget.RadioGroup(this).apply {
             orientation = android.widget.RadioGroup.VERTICAL
@@ -2292,21 +2460,59 @@ class MainActivity : AppCompatActivity() {
                     )
             }
 
-        AlertDialog.Builder(this)
-            .setTitle(R.string.settings_title)
-            .setView(scrollView)
-            .setPositiveButton(R.string.settings_close, null)
-            .show()
+        val savedIntervalSec = timelapseIntervalSec
+        settingsDialog =
+            AlertDialog.Builder(this)
+                .setTitle(R.string.settings_title)
+                .setView(scrollView)
+                .setPositiveButton(R.string.settings_close) { _, _ ->
+                    val raw = intervalInput.text.toString().trim()
+                    val parsed = raw.toFloatOrNull()
+                    if (parsed == null ||
+                        parsed < MIN_TIMELAPSE_INTERVAL_SEC ||
+                        parsed > MAX_TIMELAPSE_INTERVAL_SEC
+                    ) {
+                        Toast.makeText(
+                            this,
+                            getString(R.string.settings_timelapse_interval_invalid),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        intervalInput.setText(
+                            if (savedIntervalSec % 1f == 0f) {
+                                savedIntervalSec.toInt().toString()
+                            } else {
+                                savedIntervalSec.toString()
+                            },
+                        )
+                    } else {
+                        timelapseIntervalSec = parsed
+                    }
+                }
+                .setOnDismissListener {
+                    settingsDialog = null
+                    updateScreenDimmerBlocked()
+                    screenIdleDimmer.notifyUserActivity()
+                }
+                .show()
+        updateScreenDimmerBlocked()
     }
 
     override fun onResume() {
         super.onResume()
         keepAwakeWhenCharging.onResume()
+        screenIdleDimmer.onResume()
+        updateScreenDimmerBlocked()
     }
 
     override fun onPause() {
+        screenIdleDimmer.onPause()
         keepAwakeWhenCharging.onPause()
         super.onPause()
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        screenIdleDimmer.notifyUserActivity()
     }
 
     override fun onDestroy() {
@@ -2377,6 +2583,11 @@ class MainActivity : AppCompatActivity() {
         private const val PREF_AUDIO_FEEDBACK = "audio_feedback"
         private const val PREF_CAPTURE_RESOLUTION = "capture_resolution"
         private const val PREF_PREVIEW_ASPECT = "preview_aspect"
+        private const val PREF_TIMELAPSE_ENABLED = "timelapse_enabled"
+        private const val PREF_TIMELAPSE_INTERVAL_SEC = "timelapse_interval_sec"
+        private const val DEFAULT_TIMELAPSE_INTERVAL_SEC = 5f
+        private const val MIN_TIMELAPSE_INTERVAL_SEC = 1f
+        private const val MAX_TIMELAPSE_INTERVAL_SEC = 3600f
         private const val LISTENING_STATUS_RESUME_MS = 900L
 
         /** Person analyzer interval while idle / during record (TextureView sampling). */

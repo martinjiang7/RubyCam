@@ -73,6 +73,12 @@
     <string name="settings_person_sensitivity_hint">High detects partial bodies sooner; Low requires a clearer pose. Auto-record timing stays 2\u00A0s start and 5\u00A0s stop.</string>
     <string name="settings_audio_feedback">Audio feedback (shutter and voice prompts)</string>
     <string name="settings_audio_feedback_hint">When off, recording still starts and stops normally without spoken cues.</string>
+    <string name="settings_timelapse">Timelapse recording</string>
+    <string name="settings_timelapse_enable">Timelapse mode (video only, no audio)</string>
+    <string name="settings_timelapse_interval_hint">Seconds between frames (1\u20133600)</string>
+    <string name="settings_timelapse_hint">Captures one frame every N seconds and plays back at normal speed. Not compatible with auto person-record.</string>
+    <string name="settings_timelapse_interval_invalid">Enter seconds between 1 and 3600.</string>
+    <string name="status_video_timelapse_started">Timelapse recording (no audio). Say \u300c\u505c\u6b62\u5f55\u50cf\u300d or tap preview to stop.</string>
     <string name="settings_capture_resolution">Photo / recording resolution</string>
     <string name="settings_resolution_highest">Highest (device maximum)</string>
     <string name="settings_resolution_uhd">UHD (4K)</string>

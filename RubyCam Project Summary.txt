@@ -1,5 +1,5 @@
 RubyCam — Project Summary
-Last updated: 2026-05-28 (version 7.1.0, versionCode 80)
+Last updated: 2026-05-28 (version 7.2.0, versionCode 81)
 
 ================================================================================
 What you wanted
@@ -9,7 +9,7 @@ with no internet connection required, that saves photos and videos to the same
 gallery folder as the built-in camera (DCIM/RubyCam).
 
 ================================================================================
-What the app does today (v7.1.0)
+What the app does today (v7.2.0)
 ================================================================================
 
 1. Hands-free voice control (offline, Mandarin)
@@ -133,6 +133,11 @@ What the app does today (v7.1.0)
 ================================================================================
 Version history (high level)
 ================================================================================
+v7.2.0 (2026-05-28): versionCode 81 — **idle screen dim + timelapse recording:**
+  - After 60 s without input, screen dims to 10% brightness (battery or charging)
+  - Settings: timelapse toggle + custom seconds between frames; video-only (no audio)
+  - Timelapse uses MediaRecorder capture rate; voice stop still works via mic-only path
+
 v7.1.0 (2026-05-28): versionCode 80 — **RubyCam protocol rebrand (phase 5):**
   - HTTP headers `X-RubyCam-*`; IndexedDB `RubyCamTransfer`; picker ids `rubycam-*`
   - Browser storage keys `rc_*` (session, resume, final, E2E flags)
@@ -274,7 +279,7 @@ scripts/browser_resume_e2e.py   — Playwright disk-only + resume E2E
 scripts/agent_chaos_resume.sh   — Chaos test (refresh, stale IDB, PIN restart)
 docs/MANUAL_BROWSER_RESUME.md   — Manual + automated browser resume release gate
 activity_main.xml               — previewContainer + TextureView, top bar, status
-app/build.gradle.kts            — version 7.1.0; prepareVoskModel; release signing
+app/build.gradle.kts            — version 7.2.0; prepareVoskModel; release signing
 
 Permissions: CAMERA, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, INTERNET,
 ACCESS_WIFI_STATE, WRITE_EXTERNAL_STORAGE (maxSdk 28)
