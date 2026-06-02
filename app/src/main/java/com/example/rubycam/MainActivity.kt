@@ -130,7 +130,6 @@ class MainActivity : AppCompatActivity() {
     private fun endVideoCaptureStartup() {
         videoCaptureInProgress = false
         updatePreviewAspectButton()
-        updateScreenDimmerBlocked()
     }
 
     private fun stopActiveVideoRecording() {
@@ -302,12 +301,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        screenIdleDimmer =
-            ScreenIdleDimmer(
-                activity = this,
-                overlayParent = binding.root,
-                mayDim = { !isCaptureBusy() && !isVideoRecording() },
-            )
+        screenIdleDimmer = ScreenIdleDimmer(this)
         idlePreview = Camera2PreviewController(this, binding.previewView)
         wirePreviewContainerInsets()
         applyPreviewAspectMode()
@@ -1268,7 +1262,6 @@ class MainActivity : AppCompatActivity() {
         personWatchdog?.resetTimers()
 
         videoCaptureInProgress = true
-        updateScreenDimmerBlocked()
         // Play "开始录像" first so the announcement is NOT captured by the mic.
         videoStartPending = true
         updatePreviewAspectButton()
@@ -1309,7 +1302,6 @@ class MainActivity : AppCompatActivity() {
         setStatusTextRes(R.string.status_person_auto_start)
 
         videoCaptureInProgress = true
-        updateScreenDimmerBlocked()
         videoStartPending = true
         updatePreviewAspectButton()
         playVoiceClipThenRun(R.raw.voice_start_video) {
@@ -1345,11 +1337,9 @@ class MainActivity : AppCompatActivity() {
         recordingStartMode =
             if (autoStarted) RecordingStartMode.PERSON_AUTO else RecordingStartMode.MANUAL
         pendingVideoTimelapse = timelapseEnabled
-        updateScreenDimmerBlocked()
         val recordAudio = !timelapseEnabled
         if (voskVoiceHelper?.startSharedMicForVideo(audioSidecar, recordAudio = recordAudio) != true) {
             pendingVideoTimelapse = false
-            updateScreenDimmerBlocked()
             recordingStartMode = null
             abandonPendingVideoMediaUri()
             clearPendingVideoFiles()
@@ -1403,7 +1393,6 @@ class MainActivity : AppCompatActivity() {
         setTorch(false)
         recordingStartMode = null
         pendingVideoTimelapse = false
-        updateScreenDimmerBlocked()
         currentRecordPath = null
         endVideoCaptureStartup()
         restoreIdlePreviewAfterRecording()
@@ -1625,7 +1614,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onVideoRecordingStarted(autoStarted: Boolean) {
-        updateScreenDimmerBlocked()
         setTopBarVideoRecording(true)
         if (canDimVideoTorch) {
             torchKeepOn = true
@@ -1659,7 +1647,6 @@ class MainActivity : AppCompatActivity() {
         val wasTimelapse = pendingVideoTimelapse
         pendingVideoPublishUri = null
         clearPendingVideoFiles()
-        updateScreenDimmerBlocked()
         restoreIdlePreviewAfterRecording()
         if (vf == null || displayName == null) {
             deletePendingVideoPublishUri(targetPublishUri)
@@ -1864,15 +1851,6 @@ class MainActivity : AppCompatActivity() {
             Log.e(TAG, "copyVideoFileToPendingUri failed", e)
             false
         }
-    }
-
-    private fun updateScreenDimmerBlocked() {
-        val block =
-            isCaptureBusy() ||
-                isVideoRecording() ||
-                remoteConnectionDialog?.isShowing == true ||
-                settingsDialog?.isShowing == true
-        screenIdleDimmer.setBlocked(block)
     }
 
     private fun createPendingVideoMediaUri(displayName: String): Uri? {
@@ -2283,11 +2261,9 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton(R.string.settings_close, null)
                 .setOnDismissListener {
                     remoteConnectionDialog = null
-                    updateScreenDimmerBlocked()
                     screenIdleDimmer.notifyUserActivity()
                 }
                 .show()
-        updateScreenDimmerBlocked()
     }
 
     private fun dismissRemoteConnectionDialog() {
@@ -2497,18 +2473,15 @@ class MainActivity : AppCompatActivity() {
                 }
                 .setOnDismissListener {
                     settingsDialog = null
-                    updateScreenDimmerBlocked()
                     screenIdleDimmer.notifyUserActivity()
                 }
                 .show()
-        updateScreenDimmerBlocked()
     }
 
     override fun onResume() {
         super.onResume()
         keepAwakeWhenCharging.onResume()
         screenIdleDimmer.onResume()
-        updateScreenDimmerBlocked()
     }
 
     override fun onPause() {

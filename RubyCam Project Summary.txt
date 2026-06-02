@@ -1,5 +1,5 @@
 RubyCam — Project Summary
-Last updated: 2026-05-28 (version 7.2.0, versionCode 81)
+Last updated: 2026-06-01 (version 7.2.1, versionCode 82)
 
 ================================================================================
 What you wanted
@@ -133,8 +133,12 @@ What the app does today (v7.2.0)
 ================================================================================
 Version history (high level)
 ================================================================================
+v7.2.1 (2026-06-01): versionCode 82 — **idle dim uses 20% window brightness:**
+  - After 60 s without human input, whole display (incl. system bars) dims via screenBrightness=0.2
+  - Applies during recording as well as idle preview
+
 v7.2.0 (2026-05-28): versionCode 81 — **idle screen dim + timelapse recording:**
-  - After 60 s without input, screen dims to 10% brightness (battery or charging)
+  - After 60 s without input, screen dims (battery or charging)
   - Settings: timelapse toggle + custom seconds between frames; video-only (no audio)
   - Timelapse uses MediaRecorder capture rate; voice stop still works via mic-only path
 
