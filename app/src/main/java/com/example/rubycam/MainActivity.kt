@@ -154,7 +154,7 @@ class MainActivity : AppCompatActivity() {
     private var remoteConnectionDialog: AlertDialog? = null
     private var settingsDialog: AlertDialog? = null
     private val keepAwakeWhenCharging = KeepAwakeWhenCharging(this)
-    private val screenIdleDimmer = ScreenIdleDimmer(this)
+    private lateinit var screenIdleDimmer: ScreenIdleDimmer
     /** Pulses the yellow highlight behind [binding.btnRemote] while remote transfer is ON. */
     private var remotePulseAnimator: ValueAnimator? = null
 
@@ -302,6 +302,12 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        screenIdleDimmer =
+            ScreenIdleDimmer(
+                activity = this,
+                overlayParent = binding.root,
+                mayDim = { !isCaptureBusy() && !isVideoRecording() },
+            )
         idlePreview = Camera2PreviewController(this, binding.previewView)
         wirePreviewContainerInsets()
         applyPreviewAspectMode()
@@ -1861,11 +1867,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateScreenDimmerBlocked() {
-        screenIdleDimmer.setBlocked(
+        val block =
             isCaptureBusy() ||
+                isVideoRecording() ||
                 remoteConnectionDialog?.isShowing == true ||
-                settingsDialog?.isShowing == true,
-        )
+                settingsDialog?.isShowing == true
+        screenIdleDimmer.setBlocked(block)
     }
 
     private fun createPendingVideoMediaUri(displayName: String): Uri? {
@@ -2630,15 +2637,11 @@ class MainActivity : AppCompatActivity() {
         /**
          * v4.5 Bug B fix: Hard max-duration safety cap for PERSON_AUTO Camera2 recordings.
          *
-         * Why a cap exists even when preview-frame detection is active: the cap protects against
-         * silent sampling stalls or embedded preview configure failure that would otherwise leave
-         * PERSON_AUTO recording running until manual stop.
-         *
-         * 60 s matches the worst-case interval a user would tolerate before realizing auto-stop
-         * is not happening; manual voice/tap stop (and the no-person watchdog, when alive) still
-         * fires first when triggered earlier.
+         * Intentionally **not** 60 s (same as screen-idle dim) to avoid stopping auto-record when
+         * the user expects only the display to dim. Manual voice/tap stop and the no-person watchdog
+         * still end clips sooner.
          */
-        private const val PERSON_AUTO_CAMERA2_MAX_DURATION_MS = 60_000L
+        private const val PERSON_AUTO_CAMERA2_MAX_DURATION_MS = 600_000L
     }
 
     private enum class PreviewAspectMode(
