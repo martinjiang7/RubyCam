@@ -9,7 +9,7 @@ with no internet connection required, that saves photos and videos to the same
 gallery folder as the built-in camera (DCIM/RubyCam).
 
 ================================================================================
-What the app does today (v7.2.0)
+What the app does today (v7.2.1)
 ================================================================================
 
 1. Hands-free voice control (offline, Mandarin)
@@ -78,7 +78,7 @@ What the app does today (v7.2.0)
    - Rules: person visible continuously for 2 s → auto-start video (same
      voice_start_video clip + capture flow as manual start); while recording,
      no person for 5 s → auto-stop (person-auto sessions only)
-   - PERSON_AUTO recordings also get a 60 s max-duration safety cap
+   - PERSON_AUTO recordings also get a 10 min max-duration safety cap
      (PERSON_AUTO_CAMERA2_MAX_DURATION_MS) if preview sampling stalls
    - Status shows person count via StatusRotator when idle and auto-person enabled
 
@@ -93,15 +93,28 @@ What the app does today (v7.2.0)
    - KeepAwakeWhenCharging.kt: FLAG_KEEP_SCREEN_ON while MainActivity is in the
      foreground AND external power is connected
 
-8. Custom top bar
+8. Idle screen dim (always on)
+   - ScreenIdleDimmer.kt: after 60 s without human input (touch, buttons, voice),
+     window brightness drops to 20% (`screenBrightness = 0.2`) for the whole display
+     including system status and navigation bars — on battery or when charging
+   - Applies during idle preview **and during recording**; any interaction restores
+     system brightness and restarts the 60 s timer
+
+9. Timelapse recording (Settings, optional)
+   - Settings → “Timelapse mode” + seconds between frames (1–3600, default 5)
+   - MediaRecorder `setCaptureRate` for sparse frames; normal playback FPS; **no audio**
+     in saved clips (mic still active for voice 「停止录像」)
+   - Incompatible with auto person-record (disabled when timelapse is on)
+
+10. Custom top bar
    - Left: Settings (scrollable dialog: remote status, auto person, sensitivity,
-     audio feedback, capture resolution)
+     audio feedback, timelapse, capture resolution)
    - Center: app title
    - Right: preview aspect (16:9 / 4:3) + camera switch + remote transfer
    - Bar is green when idle, red while recording
    - Aspect toggle and camera switch blocked while recording or video-start pending
 
-9. Remote file transfer over LAN (HTTPS)
+11. Remote file transfer over LAN (HTTPS)
    - Tap Wi‑Fi icon → starts embedded **HTTPS** server on port **8443** (DCIM/RubyCam)
    - Self-signed TLS cert for stable mDNS hostname `rubycam-xxxx.local` (IP changes OK)
    - **Connection dialog** shows `https://hostname:8443/` plus IP fallback URL with port
@@ -112,7 +125,7 @@ What the app does today (v7.2.0)
    - **Download-all:** plain ZIP streamed on the fly (no temp cache on phone);
      restarts from scratch if interrupted; phone files deleted only after
      POST `/download-all/complete`
-   - **Individual file downloads (browser, v7.1.0):**
+   - **Individual file downloads (browser, v7.1.0+):**
      - HTTP Range + ETag/If-Range; server-side plain `.part` cache (TransferFileCache.kt)
      - In-progress PC files use `{name}.vcpartial`; finalize copies to `.mp4` (Linux
        file mode cannot rely on `handle.move()` in Downloads)
@@ -270,6 +283,7 @@ PersonDetectionSensitivity.kt   — High / Medium / Low detection thresholds
 RecordSessionController.kt      — Camera2 record path (single path for all modes)
 PersonDetector.kt               — ML Kit pose → person count (configurable thresholds)
 PersonWatchdog.kt               — 2 s / 5 s auto start/stop timers
+ScreenIdleDimmer.kt             — 60 s idle → 20% window brightness (incl. while recording)
 CaptureResolutionResolver.kt    — JPEG/video size tier selection
 VoskVoiceHelper.kt              — Offline Mandarin commands + shared mic during video
 VideoPcmAacMuxer.kt             — Video + AAC mux to MediaStore or cache
@@ -283,7 +297,7 @@ scripts/browser_resume_e2e.py   — Playwright disk-only + resume E2E
 scripts/agent_chaos_resume.sh   — Chaos test (refresh, stale IDB, PIN restart)
 docs/MANUAL_BROWSER_RESUME.md   — Manual + automated browser resume release gate
 activity_main.xml               — previewContainer + TextureView, top bar, status
-app/build.gradle.kts            — version 7.2.0; prepareVoskModel; release signing
+app/build.gradle.kts            — version 7.2.1; prepareVoskModel; release signing
 
 Permissions: CAMERA, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, INTERNET,
 ACCESS_WIFI_STATE, WRITE_EXTERNAL_STORAGE (maxSdk 28)
