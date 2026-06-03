@@ -1,5 +1,5 @@
 RubyCam — Project Summary
-Last updated: 2026-06-01 (version 7.2.1, versionCode 82)
+Last updated: 2026-06-01 (version 7.3.0, versionCode 83)
 
 ================================================================================
 What you wanted
@@ -9,13 +9,13 @@ with no internet connection required, that saves photos and videos to the same
 gallery folder as the built-in camera (DCIM/RubyCam).
 
 ================================================================================
-What the app does today (v7.2.1)
+What the app does today (v7.3.0)
 ================================================================================
 
 1. Hands-free voice control (offline, Mandarin)
-   - Say 「拍照」 → take a photo
-   - Say 「开始录像」 (or 开始录象 / 开始录相) → start video with sound
-   - Say 「停止录像」 (or 停止录象 / 停止录相) → stop video
+   - Default: 「拍照」 photo; 「开始录像」 (or 录象/录相) start; 「停止录像」 (or 录象/录相) stop
+   - **Settings → Voice commands:** customize each action (comma-separated aliases);
+     whole-phrase match after Vosk (VoiceCommandPhrases.kt)
    - All recognition runs on-device with Vosk and a bundled small Mandarin model
      (vosk-model-small-cn-0.22, ~42 MB) — no internet, no cloud, no API keys
    - Commands must match the whole phrase exactly (short forms like 「录像」 alone
@@ -108,7 +108,7 @@ What the app does today (v7.2.1)
 
 10. Custom top bar
    - Left: Settings (scrollable dialog: remote status, auto person, sensitivity,
-     audio feedback, timelapse, capture resolution)
+     audio feedback, voice commands, timelapse, capture resolution)
    - Center: app title
    - Right: preview aspect (16:9 / 4:3) + camera switch + remote transfer
    - Bar is green when idle, red while recording
@@ -146,6 +146,10 @@ What the app does today (v7.2.1)
 ================================================================================
 Version history (high level)
 ================================================================================
+v7.3.0 (2026-06-01): versionCode 83 — **customizable voice command phrases:**
+  - Settings fields for photo / start / stop (comma-separated aliases, saved in prefs)
+  - Status line shows current command hints; Vosk model unchanged (match after recognition)
+
 v7.2.1 (2026-06-01): versionCode 82 — **idle dim uses 20% window brightness:**
   - After 60 s without human input, whole display (incl. system bars) dims via screenBrightness=0.2
   - Applies during recording as well as idle preview
@@ -284,6 +288,7 @@ RecordSessionController.kt      — Camera2 record path (single path for all mod
 PersonDetector.kt               — ML Kit pose → person count (configurable thresholds)
 PersonWatchdog.kt               — 2 s / 5 s auto start/stop timers
 ScreenIdleDimmer.kt             — 60 s idle → 20% window brightness (incl. while recording)
+VoiceCommandPhrases.kt          — User-editable voice command aliases (prefs)
 CaptureResolutionResolver.kt    — JPEG/video size tier selection
 VoskVoiceHelper.kt              — Offline Mandarin commands + shared mic during video
 VideoPcmAacMuxer.kt             — Video + AAC mux to MediaStore or cache
@@ -297,7 +302,7 @@ scripts/browser_resume_e2e.py   — Playwright disk-only + resume E2E
 scripts/agent_chaos_resume.sh   — Chaos test (refresh, stale IDB, PIN restart)
 docs/MANUAL_BROWSER_RESUME.md   — Manual + automated browser resume release gate
 activity_main.xml               — previewContainer + TextureView, top bar, status
-app/build.gradle.kts            — version 7.2.1; prepareVoskModel; release signing
+app/build.gradle.kts            — version 7.3.0; prepareVoskModel; release signing
 
 Permissions: CAMERA, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, INTERNET,
 ACCESS_WIFI_STATE, WRITE_EXTERNAL_STORAGE (maxSdk 28)

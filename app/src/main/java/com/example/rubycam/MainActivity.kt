@@ -154,6 +154,7 @@ class MainActivity : AppCompatActivity() {
     private var settingsDialog: AlertDialog? = null
     private val keepAwakeWhenCharging = KeepAwakeWhenCharging(this)
     private lateinit var screenIdleDimmer: ScreenIdleDimmer
+    private lateinit var voiceCommandPhrases: VoiceCommandPhrases
     /** Pulses the yellow highlight behind [binding.btnRemote] while remote transfer is ON. */
     private var remotePulseAnimator: ValueAnimator? = null
 
@@ -202,7 +203,7 @@ class MainActivity : AppCompatActivity() {
                 stopPreviewFramePersonDetection()
                 stopStatusRotator()
                 if (listeningResumeRunnable == null && !isCaptureBusy()) {
-                    binding.statusText.text = listeningStatusText()
+                    binding.statusText.text = listeningStatusText(voiceCommandPhrases)
                 }
             } else if (canRunStatusRotator()) {
                 startStatusRotatorIfIdle()
@@ -302,6 +303,7 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         screenIdleDimmer = ScreenIdleDimmer(this)
+        voiceCommandPhrases = VoiceCommandPhrases.load(prefs())
         idlePreview = Camera2PreviewController(this, binding.previewView)
         wirePreviewContainerInsets()
         applyPreviewAspectMode()
@@ -405,7 +407,7 @@ class MainActivity : AppCompatActivity() {
         if (!canRunStatusRotator()) return
         val rotator =
             statusRotator ?: StatusRotator(binding.statusText).also { statusRotator = it }
-        rotator.start(listeningStatusText()) { personPresenceMessage(lastPersonCount) }
+        rotator.start(listeningStatusText(voiceCommandPhrases)) { personPresenceMessage(lastPersonCount) }
     }
 
     private fun stopStatusRotator() {
@@ -429,13 +431,13 @@ class MainActivity : AppCompatActivity() {
             startStatusRotatorIfIdle()
         } else {
             stopStatusRotator()
-            binding.statusText.text = listeningStatusText()
+            binding.statusText.text = listeningStatusText(voiceCommandPhrases)
         }
     }
 
     private fun onVoskStatus(msg: String) {
         runOnUiThread {
-            if (msg == listeningStatusText()) {
+            if (msg == listeningStatusText(voiceCommandPhrases)) {
                 showIdleListeningStatus()
             } else {
                 setStatusText(msg)
@@ -945,6 +947,7 @@ class MainActivity : AppCompatActivity() {
         voskVoiceHelper =
             VoskVoiceHelper(
                 context = applicationContext,
+                voicePhrases = voiceCommandPhrases,
                 onStatus = { msg -> onVoskStatus(msg) },
                 onInitFailed = {
                     voskVoiceHelper?.shutdown()
@@ -2273,6 +2276,26 @@ class MainActivity : AppCompatActivity() {
 
     // ---- Settings dialog ----------------------------------------------------------------------
 
+    private fun applyVoiceCommandsFromSettings(
+        photoRaw: String,
+        startRaw: String,
+        stopRaw: String,
+    ): Boolean {
+        val parsed =
+            VoiceCommandPhrases.parseAndValidate(
+                photoRaw.trim(),
+                startRaw.trim(),
+                stopRaw.trim(),
+            ) ?: return false
+        voiceCommandPhrases = parsed
+        VoiceCommandPhrases.save(prefs(), parsed)
+        voskVoiceHelper?.updatePhrases(parsed)
+        if (listeningResumeRunnable == null && !isCaptureBusy()) {
+            showIdleListeningStatus()
+        }
+        return true
+    }
+
     private fun appVersionName(): String =
         try {
             @Suppress("DEPRECATION")
@@ -2352,6 +2375,29 @@ class MainActivity : AppCompatActivity() {
             }
         ll.addView(audioFeedbackRow)
         addLine(getString(R.string.settings_audio_feedback_hint))
+
+        addLine(getString(R.string.settings_voice_commands), big = true)
+        addLine(getString(R.string.settings_voice_photo))
+        val photoVoiceInput =
+            EditText(this).apply {
+                setText(VoiceCommandPhrases.joinAliases(voiceCommandPhrases.photoAliases))
+                hint = getString(R.string.settings_voice_photo_hint)
+            }
+        ll.addView(photoVoiceInput)
+        addLine(getString(R.string.settings_voice_start))
+        val startVoiceInput =
+            EditText(this).apply {
+                setText(VoiceCommandPhrases.joinAliases(voiceCommandPhrases.startVideoAliases))
+                hint = getString(R.string.settings_voice_start_hint)
+            }
+        ll.addView(startVoiceInput)
+        addLine(getString(R.string.settings_voice_stop))
+        val stopVoiceInput =
+            EditText(this).apply {
+                setText(VoiceCommandPhrases.joinAliases(voiceCommandPhrases.stopVideoAliases))
+                hint = getString(R.string.settings_voice_stop_hint)
+            }
+        ll.addView(stopVoiceInput)
 
         addLine(getString(R.string.settings_timelapse), big = true)
         val timelapseRow =
@@ -2449,6 +2495,19 @@ class MainActivity : AppCompatActivity() {
                 .setTitle(R.string.settings_title)
                 .setView(scrollView)
                 .setPositiveButton(R.string.settings_close) { _, _ ->
+                    val voiceOk =
+                        applyVoiceCommandsFromSettings(
+                            photoVoiceInput.text.toString(),
+                            startVoiceInput.text.toString(),
+                            stopVoiceInput.text.toString(),
+                        )
+                    if (!voiceOk) {
+                        Toast.makeText(
+                            this,
+                            getString(R.string.settings_voice_invalid),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
                     val raw = intervalInput.text.toString().trim()
                     val parsed = raw.toFloatOrNull()
                     if (parsed == null ||

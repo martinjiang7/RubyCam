@@ -25,6 +25,7 @@ import java.util.concurrent.Executors
  */
 class VoskVoiceHelper(
     private val context: Context,
+    private var voicePhrases: VoiceCommandPhrases,
     private val onStatus: (String) -> Unit,
     private val onInitFailed: () -> Unit,
     private val onPhoto: () -> Unit,
@@ -54,6 +55,10 @@ class VoskVoiceHelper(
     private var liveAacRecorder: LiveAacStreamRecorder? = null
 
     private var lastCommandAt = 0L
+
+    fun updatePhrases(phrases: VoiceCommandPhrases) {
+        voicePhrases = phrases
+    }
 
     /**
      * Stops [SpeechService] and runs a dedicated [AudioRecord] that writes 16 kHz mono PCM to
@@ -259,7 +264,7 @@ class VoskVoiceHelper(
         val svc = speechService ?: return
         try {
             if (svc.startListening(listener)) {
-                onStatus(context.listeningStatusText())
+                onStatus(context.listeningStatusText(voicePhrases))
             }
         } catch (_: Throwable) {
             // ignore — if start fails, user can leave and re-enter activity
@@ -354,7 +359,7 @@ class VoskVoiceHelper(
         val service = SpeechService(rec, SAMPLE_RATE.toFloat())
         speechService = service
         service.startListening(listener)
-        onStatus(context.listeningStatusText())
+        onStatus(context.listeningStatusText(voicePhrases))
     }
 
     private fun releaseSpeech() {
@@ -414,21 +419,21 @@ class VoskVoiceHelper(
 
     private fun handleHypothesis(json: String) {
         val raw = extractText(json)
-        val text = normalizeUtterance(raw)
+        val text = VoiceCommandPhrases.normalizeUtterance(raw)
         if (text.isBlank() || text == "[unk]" || text.contains("[unk]")) return
         val now = System.currentTimeMillis()
         if (now - lastCommandAt < DEBOUNCE_MS) return
 
-        when (classifyUtterance(text)) {
-            VoiceCommand.STOP_VIDEO -> {
+        when (voicePhrases.classify(text)) {
+            VoiceCommandPhrases.Command.STOP_VIDEO -> {
                 lastCommandAt = now
                 mainHandler.post { onStopVideo() }
             }
-            VoiceCommand.START_VIDEO -> {
+            VoiceCommandPhrases.Command.START_VIDEO -> {
                 lastCommandAt = now
                 mainHandler.post { onStartVideo() }
             }
-            VoiceCommand.PHOTO -> {
+            VoiceCommandPhrases.Command.PHOTO -> {
                 lastCommandAt = now
                 mainHandler.post { onPhoto() }
             }
@@ -438,15 +443,6 @@ class VoskVoiceHelper(
                 }
             }
         }
-    }
-
-    private fun normalizeUtterance(s: String): String {
-        return s.replace(" ", "")
-            .replace("\u3000", "")
-            .trim()
-            .replace(Regex("^[。，、！？.!,?]+"), "")
-            .replace(Regex("[。，、！？.!,?]+$"), "")
-            .replace(Regex("[吧了啊呢]+$"), "")
     }
 
     private fun extractText(json: String): String {
@@ -466,25 +462,8 @@ class VoskVoiceHelper(
         }
     }
 
-    /**
-     * Whole-phrase only: the normalized utterance must equal a command exactly (not merely contain it).
-     * Short forms like 「录像」 or 「停止」 alone are intentionally rejected.
-     */
-    private fun classifyUtterance(norm: String): VoiceCommand? =
-        when {
-            norm == CMD_PHOTO -> VoiceCommand.PHOTO
-            norm in START_VIDEO_ALIASES -> VoiceCommand.START_VIDEO
-            norm in STOP_VIDEO_ALIASES -> VoiceCommand.STOP_VIDEO
-            else -> null
-        }
-
     companion object {
         private const val TAG = "VoskVoice"
-        private enum class VoiceCommand {
-            STOP_VIDEO,
-            START_VIDEO,
-            PHOTO,
-        }
 
         private const val SAMPLE_RATE = 16000
         private const val DEBOUNCE_MS = 1_000L
@@ -496,13 +475,5 @@ class VoskVoiceHelper(
                 "vosk-model-cn-0.22",
                 "vosk-model-small-en-us-0.15",
             )
-
-        private const val CMD_PHOTO = "拍照"
-
-        /** Whole-phrase aliases for start/stop (exact match after [normalizeUtterance]). */
-        private val START_VIDEO_ALIASES =
-            setOf("开始录像", "开始录象", "开始录相")
-        private val STOP_VIDEO_ALIASES =
-            setOf("停止录像", "停止录象", "停止录相")
     }
 }

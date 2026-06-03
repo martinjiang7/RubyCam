@@ -4,7 +4,7 @@
     <string name="vosk_intro">Voice control uses Vosk (offline, open source). The Mandarin (Chinese) model is bundled with the app — no internet on the phone.</string>
     <string name="vosk_preparing">Preparing offline speech…</string>
     <string name="vosk_copying_model">Copying speech model to device storage (first launch only)…</string>
-    <string name="vosk_listening">Listening. Say 「拍照」 「开始录像」 「停止录像」</string>
+    <string name="vosk_listening">Listening. Say 「%1$s」 「%2$s」 「%3$s」</string>
     <string name="vosk_listening_or_tap">or tap the preview to start video.</string>
     <string name="preview_tap_desc">Tap to start or stop video recording</string>
     <string name="vosk_model_error">Speech model error: %1$s</string>
@@ -73,6 +73,14 @@
     <string name="settings_person_sensitivity_hint">High detects partial bodies sooner; Low requires a clearer pose. Auto-record timing stays 2\u00A0s start and 5\u00A0s stop.</string>
     <string name="settings_audio_feedback">Audio feedback (shutter and voice prompts)</string>
     <string name="settings_audio_feedback_hint">When off, recording still starts and stops normally without spoken cues.</string>
+    <string name="settings_voice_commands">Voice commands</string>
+    <string name="settings_voice_photo">Photo command</string>
+    <string name="settings_voice_photo_hint">Default: 拍照</string>
+    <string name="settings_voice_start">Start recording</string>
+    <string name="settings_voice_start_hint">Comma-separated aliases. Default: 开始录像,开始录象,开始录相</string>
+    <string name="settings_voice_stop">Stop recording</string>
+    <string name="settings_voice_stop_hint">Comma-separated aliases. Default: 停止录像,停止录象,停止录相</string>
+    <string name="settings_voice_invalid">Enter at least one phrase per command (comma-separated aliases allowed).</string>
     <string name="settings_timelapse">Timelapse recording</string>
     <string name="settings_timelapse_enable">Timelapse mode (video only, no audio)</string>
     <string name="settings_timelapse_interval_hint">Seconds between frames (1\u20133600)</string>
