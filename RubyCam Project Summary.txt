@@ -146,6 +146,10 @@ What the app does today (v7.3.0)
 ================================================================================
 Version history (high level)
 ================================================================================
+v7.3.1 (2026-06-07): versionCode 84 — **WiFi server idle + login UX:**
+  - Idle shutdown waits for open transfers (active client connections); resets idle clock after each request
+  - Browser PIN login auto-submits when 4 digits entered (Connect button still works as fallback)
+
 v7.3.0 (2026-06-01): versionCode 83 — **customizable voice command phrases:**
   - Settings fields for photo / start / stop (comma-separated aliases, saved in prefs)
   - Status line shows current command hints; Vosk model unchanged (match after recognition)

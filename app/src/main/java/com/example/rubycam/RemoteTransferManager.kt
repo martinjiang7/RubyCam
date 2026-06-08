@@ -431,8 +431,14 @@ class RemoteTransferManager(
             {
                 val current = server ?: return@scheduleAtFixedRate
                 if (current !== srv) return@scheduleAtFixedRate
-                val idle = System.currentTimeMillis() - current.lastActivityMs
-                if (idle >= idleTimeoutMs) {
+                if (
+                    shouldIdleTimeout(
+                        lastActivityMs = current.lastActivityMs,
+                        nowMs = System.currentTimeMillis(),
+                        activeClientCount = current.activeClientCount,
+                        idleTimeoutMs = idleTimeoutMs,
+                    )
+                ) {
                     mainHandler.post { stopInternal(emitListener = Event.IdleTimeout) }
                 }
             },
@@ -481,6 +487,20 @@ class RemoteTransferManager(
         private const val WIFI_CONNECT_WAIT_MS: Long = 20_000L
         private const val WIFI_RADIO_ENABLE_WAIT_MS: Long = 5_000L
     }
+}
+
+/**
+ * True when the server has had no traffic for [idleTimeoutMs] and no client connections
+ * are in flight (including active file transfers).
+ */
+internal fun shouldIdleTimeout(
+    lastActivityMs: Long,
+    nowMs: Long,
+    activeClientCount: Int,
+    idleTimeoutMs: Long,
+): Boolean {
+    if (activeClientCount > 0) return false
+    return nowMs - lastActivityMs >= idleTimeoutMs
 }
 
 /**
@@ -550,11 +570,18 @@ class FileHttpServer(
     @Volatile var lastActivityMs: Long = System.currentTimeMillis()
         private set
 
+    /** Open client sockets (requests in flight, including streaming transfers). */
+    internal val activeClientCount: Int get() = activeClients.size
+
+    internal fun touchActivity() {
+        lastActivityMs = System.currentTimeMillis()
+    }
+
     fun start(sslServerSocket: ServerSocket) {
         if (running) return
         serverSocket = sslServerSocket
         running = true
-        lastActivityMs = System.currentTimeMillis()
+        touchActivity()
         acceptThread = Thread({
             val ss = serverSocket ?: return@Thread
             while (running && !ss.isClosed) {
@@ -633,12 +660,13 @@ class FileHttpServer(
                     ByteArray(0)
                 }
             val req = HttpRequest(method, path, headers, body)
-            lastActivityMs = System.currentTimeMillis()
+            touchActivity()
             dispatch(client, req)
         } catch (_: Throwable) {
             // client disconnected / malformed request
         } finally {
             activeClients.remove(client)
+            touchActivity()
             try { client.close() } catch (_: Throwable) { /* ignore */ }
         }
     }
@@ -788,6 +816,14 @@ class FileHttpServer(
             }catch(e){}
             document.getElementById('pin').addEventListener('input',function(e){
               this.value=this.value.replace(/\D/g,'').slice(0,4);
+              if(this.value.length===4){
+                var form=this.form;
+                if(form&&!form.dataset.submitting){
+                  form.dataset.submitting='1';
+                  if(form.requestSubmit) form.requestSubmit();
+                  else form.submit();
+                }
+              }
             });
             </script>
             </body></html>
