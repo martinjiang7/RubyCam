@@ -164,8 +164,10 @@ class MainActivity : AppCompatActivity() {
     private var pendingVideoDisplayName: String? = null
     /** Android 10+ pending MediaStore row — [finalizeRecordedVideo] muxes here when the HAL allows. */
     private var pendingVideoPublishUri: Uri? = null
-    /** True when the active/pending capture uses timelapse (video-only, no audio mux). */
+    /** True when the active/pending capture is video-only timelapse (no audio mux). */
     private var pendingVideoTimelapse = false
+    /** True when the active/pending capture is timelapse with muxed audio. */
+    private var pendingVideoTimelapseWithAudio = false
 
     private val photoPublishExecutor = Executors.newSingleThreadExecutor()
     private var listeningResumeRunnable: Runnable? = null
@@ -256,6 +258,14 @@ class MainActivity : AppCompatActivity() {
         set(value) {
             prefs().edit().putBoolean(PREF_TIMELAPSE_ENABLED, value).apply()
         }
+
+    private var timelapseWithAudioEnabled: Boolean
+        get() = prefs().getBoolean(PREF_TIMELAPSE_WITH_AUDIO, false)
+        set(value) {
+            prefs().edit().putBoolean(PREF_TIMELAPSE_WITH_AUDIO, value).apply()
+        }
+
+    private fun anyTimelapseEnabled(): Boolean = timelapseEnabled || timelapseWithAudioEnabled
 
     private var timelapseIntervalSec: Float
         get() =
@@ -1288,7 +1298,7 @@ class MainActivity : AppCompatActivity() {
     private fun startVideoRecordingAuto() {
         if (!cameraStarted) return
         if (!autoPersonRecordEnabled) return
-        if (timelapseEnabled) return
+        if (anyTimelapseEnabled()) return
         if (isCaptureBusy()) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
@@ -1340,9 +1350,11 @@ class MainActivity : AppCompatActivity() {
         recordingStartMode =
             if (autoStarted) RecordingStartMode.PERSON_AUTO else RecordingStartMode.MANUAL
         pendingVideoTimelapse = timelapseEnabled
+        pendingVideoTimelapseWithAudio = timelapseWithAudioEnabled
         val recordAudio = !timelapseEnabled
         if (voskVoiceHelper?.startSharedMicForVideo(audioSidecar, recordAudio = recordAudio) != true) {
             pendingVideoTimelapse = false
+            pendingVideoTimelapseWithAudio = false
             recordingStartMode = null
             abandonPendingVideoMediaUri()
             clearPendingVideoFiles()
@@ -1396,6 +1408,7 @@ class MainActivity : AppCompatActivity() {
         setTorch(false)
         recordingStartMode = null
         pendingVideoTimelapse = false
+        pendingVideoTimelapseWithAudio = false
         currentRecordPath = null
         endVideoCaptureStartup()
         restoreIdlePreviewAfterRecording()
@@ -1611,7 +1624,7 @@ class MainActivity : AppCompatActivity() {
     private fun applyTimelapseCaptureConfig(
         config: Camera2VideoRecorder.VideoConfig?,
     ): Camera2VideoRecorder.VideoConfig? {
-        if (config == null || !timelapseEnabled) return config
+        if (config == null || !anyTimelapseEnabled()) return config
         val captureFps = 1.0 / timelapseIntervalSec.toDouble()
         return config.copy(captureFps = captureFps)
     }
@@ -1625,6 +1638,7 @@ class MainActivity : AppCompatActivity() {
         setStatusTextRes(
             when {
                 pendingVideoTimelapse -> R.string.status_video_timelapse_started
+                pendingVideoTimelapseWithAudio -> R.string.status_video_timelapse_audio_started
                 autoStarted -> R.string.status_video_started_auto
                 else -> R.string.status_video_started
             },
@@ -1833,6 +1847,7 @@ class MainActivity : AppCompatActivity() {
         pendingAudioSidecar = null
         pendingVideoDisplayName = null
         pendingVideoTimelapse = false
+        pendingVideoTimelapseWithAudio = false
     }
 
     private fun copyVideoFileToPendingUri(videoFile: File, publishUri: Uri): Boolean {
@@ -2407,6 +2422,13 @@ class MainActivity : AppCompatActivity() {
                 isEnabled = !isCaptureBusy()
             }
         ll.addView(timelapseRow)
+        val timelapseWithAudioRow =
+            CheckBox(this).apply {
+                text = getString(R.string.settings_timelapse_with_audio_enable)
+                isChecked = timelapseWithAudioEnabled
+                isEnabled = !isCaptureBusy()
+            }
+        ll.addView(timelapseWithAudioRow)
         val intervalInput =
             EditText(this).apply {
                 setText(
@@ -2422,17 +2444,36 @@ class MainActivity : AppCompatActivity() {
             }
         ll.addView(intervalInput)
         addLine(getString(R.string.settings_timelapse_hint))
+        fun syncTimelapseUi() {
+            val timelapseOn = timelapseEnabled || timelapseWithAudioEnabled
+            intervalInput.isEnabled = timelapseOn && !isCaptureBusy()
+            autoPersonRow.isEnabled = !timelapseOn && !isCaptureBusy()
+        }
         timelapseRow.setOnCheckedChangeListener { _, checked ->
             timelapseEnabled = checked
-            intervalInput.isEnabled = checked && !isCaptureBusy()
-            autoPersonRow.isEnabled = !checked && !isCaptureBusy()
+            if (checked) {
+                timelapseWithAudioEnabled = false
+                timelapseWithAudioRow.isChecked = false
+            }
+            syncTimelapseUi()
             if (checked && autoPersonRow.isChecked) {
                 autoPersonRecordEnabled = false
                 autoPersonRow.isChecked = false
             }
         }
-        intervalInput.isEnabled = timelapseEnabled && !isCaptureBusy()
-        autoPersonRow.isEnabled = !timelapseEnabled && !isCaptureBusy()
+        timelapseWithAudioRow.setOnCheckedChangeListener { _, checked ->
+            timelapseWithAudioEnabled = checked
+            if (checked) {
+                timelapseEnabled = false
+                timelapseRow.isChecked = false
+            }
+            syncTimelapseUi()
+            if (checked && autoPersonRow.isChecked) {
+                autoPersonRecordEnabled = false
+                autoPersonRow.isChecked = false
+            }
+        }
+        syncTimelapseUi()
 
         addLine(getString(R.string.settings_capture_resolution), big = true)
         val resolutionGroup = android.widget.RadioGroup(this).apply {
@@ -2623,6 +2664,7 @@ class MainActivity : AppCompatActivity() {
         private const val PREF_CAPTURE_RESOLUTION = "capture_resolution"
         private const val PREF_PREVIEW_ASPECT = "preview_aspect"
         private const val PREF_TIMELAPSE_ENABLED = "timelapse_enabled"
+        private const val PREF_TIMELAPSE_WITH_AUDIO = "timelapse_with_audio"
         private const val PREF_TIMELAPSE_INTERVAL_SEC = "timelapse_interval_sec"
         private const val DEFAULT_TIMELAPSE_INTERVAL_SEC = 5f
         private const val MIN_TIMELAPSE_INTERVAL_SEC = 1f

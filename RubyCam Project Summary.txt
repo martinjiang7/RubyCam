@@ -101,10 +101,12 @@ What the app does today (v7.3.0)
      system brightness and restarts the 60 s timer
 
 9. Timelapse recording (Settings, optional)
-   - Settings → “Timelapse mode” + seconds between frames (1–3600, default 5)
-   - MediaRecorder `setCaptureRate` for sparse frames; normal playback FPS; **no audio**
-     in saved clips (mic still active for voice 「停止录像」)
-   - Incompatible with auto person-record (disabled when timelapse is on)
+   - Settings → video-only timelapse **or** timelapse with audio (mutually exclusive)
+   - Shared seconds-between-frames interval (1–3600, default 5)
+   - MediaRecorder `setCaptureRate` for sparse frames; normal playback FPS
+   - Video-only: no audio in saved clips (mic still active for voice 「停止录像」)
+   - With audio: AAC sidecar muxed into final MP4 like normal recording
+   - Incompatible with auto person-record (disabled when either timelapse mode is on)
 
 10. Custom top bar
    - Left: Settings (scrollable dialog: remote status, auto person, sensitivity,
@@ -146,6 +148,9 @@ What the app does today (v7.3.0)
 ================================================================================
 Version history (high level)
 ================================================================================
+v7.3.3 (2026-06-08): versionCode 86 — **timelapse with audio:**
+  - Settings: second timelapse option muxes mic audio into saved MP4 (video-only option unchanged)
+
 v7.3.2 (2026-06-07): versionCode 85 — **idle dim brightness 5%** (was 20%).
 
 v7.3.1 (2026-06-07): versionCode 84 — **WiFi server idle + login UX:**
