@@ -1298,7 +1298,6 @@ class MainActivity : AppCompatActivity() {
     private fun startVideoRecordingAuto() {
         if (!cameraStarted) return
         if (!autoPersonRecordEnabled) return
-        if (anyTimelapseEnabled()) return
         if (isCaptureBusy()) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
@@ -2274,11 +2273,22 @@ class MainActivity : AppCompatActivity() {
         addLine(getString(R.string.settings_wifi_hint))
         addLine(getString(R.string.settings_idle_note))
 
+        val scrollView =
+            ScrollView(this).apply {
+                isVerticalScrollBarEnabled = true
+                addView(ll)
+                layoutParams =
+                    android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        (resources.displayMetrics.heightPixels * 0.75).toInt(),
+                    )
+            }
+
         screenIdleDimmer.setBlocked(true)
         remoteConnectionDialog =
             AlertDialog.Builder(this)
                 .setTitle(R.string.remote_connection_title)
-                .setView(ll)
+                .setView(scrollView)
                 .setPositiveButton(R.string.settings_close, null)
                 .setOnDismissListener {
                     remoteConnectionDialog = null
@@ -2450,7 +2460,6 @@ class MainActivity : AppCompatActivity() {
         fun syncTimelapseUi() {
             val timelapseOn = timelapseEnabled || timelapseWithAudioEnabled
             intervalInput.isEnabled = timelapseOn && !isCaptureBusy()
-            autoPersonRow.isEnabled = !timelapseOn && !isCaptureBusy()
         }
         timelapseRow.setOnCheckedChangeListener { _, checked ->
             timelapseEnabled = checked
@@ -2459,10 +2468,6 @@ class MainActivity : AppCompatActivity() {
                 timelapseWithAudioRow.isChecked = false
             }
             syncTimelapseUi()
-            if (checked && autoPersonRow.isChecked) {
-                autoPersonRecordEnabled = false
-                autoPersonRow.isChecked = false
-            }
         }
         timelapseWithAudioRow.setOnCheckedChangeListener { _, checked ->
             timelapseWithAudioEnabled = checked
@@ -2471,10 +2476,6 @@ class MainActivity : AppCompatActivity() {
                 timelapseRow.isChecked = false
             }
             syncTimelapseUi()
-            if (checked && autoPersonRow.isChecked) {
-                autoPersonRecordEnabled = false
-                autoPersonRow.isChecked = false
-            }
         }
         syncTimelapseUi()
 
