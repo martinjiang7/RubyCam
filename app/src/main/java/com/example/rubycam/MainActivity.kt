@@ -2272,6 +2272,7 @@ class MainActivity : AppCompatActivity() {
         addLine(getString(R.string.settings_wifi_hint))
         addLine(getString(R.string.settings_idle_note))
 
+        screenIdleDimmer.setBlocked(true)
         remoteConnectionDialog =
             AlertDialog.Builder(this)
                 .setTitle(R.string.remote_connection_title)
@@ -2279,7 +2280,7 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton(R.string.settings_close, null)
                 .setOnDismissListener {
                     remoteConnectionDialog = null
-                    screenIdleDimmer.notifyUserActivity()
+                    screenIdleDimmer.setBlocked(false)
                 }
                 .show()
     }
@@ -2531,6 +2532,7 @@ class MainActivity : AppCompatActivity() {
             }
 
         val savedIntervalSec = timelapseIntervalSec
+        screenIdleDimmer.setBlocked(true)
         settingsDialog =
             AlertDialog.Builder(this)
                 .setTitle(R.string.settings_title)
@@ -2573,7 +2575,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 .setOnDismissListener {
                     settingsDialog = null
-                    screenIdleDimmer.notifyUserActivity()
+                    screenIdleDimmer.setBlocked(false)
                 }
                 .show()
     }

@@ -99,6 +99,8 @@ What the app does today (v7.3.0)
      including system status and navigation bars — on battery or when charging
    - Applies during idle preview **and during recording**; any interaction restores
      system brightness and restarts the 60 s timer
+   - Paused while Settings or remote-connection dialog is open (dialog touches do not
+     reach the activity idle hook)
 
 9. Timelapse recording (Settings, optional)
    - Settings → video-only timelapse **or** timelapse with audio (mutually exclusive)
@@ -148,6 +150,9 @@ What the app does today (v7.3.0)
 ================================================================================
 Version history (high level)
 ================================================================================
+v7.3.4 (2026-06-08): versionCode 87 — **pause idle dim during modal dialogs:**
+  - Settings and remote-connection dialogs block the 60 s dim timer until dismissed
+
 v7.3.3 (2026-06-08): versionCode 86 — **timelapse with audio:**
   - Settings: second timelapse option muxes mic audio into saved MP4 (video-only option unchanged)
 
