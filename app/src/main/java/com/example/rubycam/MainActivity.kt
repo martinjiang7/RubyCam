@@ -2268,6 +2268,8 @@ class MainActivity : AppCompatActivity() {
         addLine(getString(R.string.remote_connection_ip_url_label), textSizeSp = 14f)
         addLine(LanTransferHost.httpsUrlForIp(info.ipAddress), textSizeSp = 16f)
         addLine(getString(R.string.remote_connection_https_required))
+        addLine(getString(R.string.remote_connection_ca_url, "${info.serverUrl}ca.crt"))
+        addLine(getString(R.string.remote_connection_ca_hint))
         addLine(getString(R.string.remote_connection_https_trust))
         addLine(getString(R.string.settings_wifi_hint))
         addLine(getString(R.string.settings_idle_note))
@@ -2513,6 +2515,8 @@ class MainActivity : AppCompatActivity() {
         if (info != null) {
             addLine(getString(R.string.settings_server_url, info.serverUrl))
             addLine(getString(R.string.settings_pin, info.pin))
+            addLine(getString(R.string.remote_connection_ca_url, "${info.serverUrl}ca.crt"))
+            addLine(getString(R.string.remote_connection_ca_hint))
             addLine(getString(R.string.settings_wifi_hint))
             addLine(getString(R.string.settings_idle_note))
         } else {

@@ -36,7 +36,7 @@ import kotlin.random.Random
  * "LAN mode" remote transfer with a per-session 4-digit PIN.
  *
  * The phone is expected to be joined to a Wi-Fi network; on [start] we launch an embedded HTTPS
- * server bound to [port] with a self-signed cert for a stable `.local` hostname (mDNS).
+ * server bound to [port] with a private-CA TLS cert for a stable `.local` hostname (mDNS).
  * The URL is `https://<hostname>:<port>/` (bookmark-friendly); clients enter the session PIN
  * on a web login page. If no request hits the server for [idleTimeoutMs] the server auto-stops
  * the server auto-stops and an [Event.IdleTimeout] is emitted.
@@ -690,6 +690,7 @@ class FileHttpServer(
             req.method != "GET" && req.method != "HEAD" -> {
                 respond(client, 405, "Method Not Allowed", "text/plain; charset=utf-8", "Method not allowed".toByteArray())
             }
+            req.path == "/ca.crt" -> serveRootCaCertificate(client)
             req.path == "/" || req.path.isEmpty() || req.path == "/index.html" -> {
                 if (authed) serveIndex(client) else serveLoginPage(client, showError = false)
             }
@@ -767,6 +768,22 @@ class FileHttpServer(
         }.toMap()
     }
 
+    private fun serveRootCaCertificate(client: Socket) {
+        val pem = LanTlsCertificate.rootCaCertificatePem(context.applicationContext)
+        val headers =
+            linkedMapOf(
+                "Content-Type" to "application/x-x509-ca-cert",
+                "Content-Disposition" to "attachment; filename=\"RubyCam-LAN-Root-CA.crt\"",
+                "Cache-Control" to "no-store",
+            )
+        respondHeaders(client, 200, "OK", pem.size.toLong(), headers)
+        try {
+            client.getOutputStream().use { it.write(pem) }
+        } catch (_: Throwable) {
+            // client disconnected
+        }
+    }
+
     private fun serveLoginPage(client: Socket, showError: Boolean) {
         val errBlock =
             if (showError) {
@@ -799,7 +816,7 @@ class FileHttpServer(
             <div class='dialog' role='dialog' aria-modal='true' aria-labelledby='title'>
             <h1 id='title'>RubyCam</h1>
             <p>Enter the 4-digit PIN shown on the phone.</p>
-            <p class='hint'>Use the <strong>https://</strong> hostname URL from the phone (not the IP). On first visit your browser will warn about the self-signed certificate — accept once and bookmark the hostname; it stays valid when the phone&apos;s IP changes.</p>
+            <p class='hint'>Use the <strong>https://</strong> hostname URL from the phone (not the IP). Install the <a href='/ca.crt' style='color:#1B5E20'>RubyCam root CA</a> on this PC once to remove certificate warnings, then bookmark the hostname URL.</p>
             <form method='POST' action='/auth' autocomplete='off'>
             <label for='pin'>PIN</label>
             <input id='pin' name='pin' type='password' inputmode='numeric' pattern='[0-9]{4}' maxlength='4' minlength='4' required autofocus placeholder='••••'>

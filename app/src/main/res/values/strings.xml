@@ -62,7 +62,9 @@
     <string name="remote_connection_ip_url_label">If the hostname fails, use this IP URL (include https and :8443):</string>
     <string name="remote_connection_hostname">Hostname: %1$s</string>
     <string name="remote_connection_https_required">Must be https on port 8443 while the Wi\u2011Fi button is ON. http or port 8080 will not connect.</string>
-    <string name="remote_connection_https_trust">Accept the browser certificate warning on first visit, then bookmark the hostname URL.</string>
+    <string name="remote_connection_https_trust">On each PC, download and install the root CA once (Trusted Root), then open the hostname URL with no certificate warning.</string>
+    <string name="remote_connection_ca_url">Install root CA on PC (once): %1$s</string>
+    <string name="remote_connection_ca_hint">Windows: double-click the .crt → Install Certificate → Local Machine or Current User → Trusted Root Certification Authorities. Firefox: Settings → Privacy → Certificates → Authorities → Import.</string>
 
     <string name="settings_auto_person">Auto record when a person is in view (offline detection)</string>
     <string name="settings_auto_person_hint">Start after 2\u00A0s with a person; stop 5\u00A0s after everyone leaves.</string>

@@ -120,7 +120,8 @@ What the app does today (v7.3.0)
 
 11. Remote file transfer over LAN (HTTPS)
    - Tap Wi‑Fi icon → starts embedded **HTTPS** server on port **8443** (DCIM/RubyCam)
-   - Self-signed TLS cert for stable mDNS hostname `rubycam-xxxx.local` (IP changes OK)
+   - Private root CA + hostname leaf TLS cert for stable mDNS `rubycam-xxxx.local` (IP changes OK)
+   - `GET /ca.crt` downloads root CA for one-time install on each PC (removes browser warnings)
    - **Connection dialog** shows `https://hostname:8443/` plus IP fallback URL with port
    - JmDNS + NsdManager advertise `_https._tcp` on the LAN
    - Settings gear still shows full settings including remote URL/PIN when server ON
@@ -150,6 +151,9 @@ What the app does today (v7.3.0)
 ================================================================================
 Version history (high level)
 ================================================================================
+v7.3.5 (2026-06-08): versionCode 88 — **private CA for LAN HTTPS:**
+  - Per-install root CA; server leaf signed for rubycam-xxxx.local; GET /ca.crt for PC trust install
+
 v7.3.4 (2026-06-08): versionCode 87 — **pause idle dim during modal dialogs:**
   - Settings and remote-connection dialogs block the 60 s dim timer until dismissed
 
@@ -311,7 +315,7 @@ VideoPcmAacMuxer.kt             — Video + AAC mux to MediaStore or cache
 RemoteTransferManager.kt        — LAN HTTPS server, embedded browser download/resume JS
 TransferFileCache.kt            — Per-file plain `.part` cache + HTTP Range on phone
 TransferHttpRange.kt            — HTTP Range parse/copy helpers
-LanTlsCertificate.kt            — Self-signed TLS for .local hostname
+LanTlsCertificate.kt            — Private root CA + server leaf TLS for .local hostname
 LanMdnsAdvertiser.kt            — JmDNS + NSD service registration
 LanTransferHost.kt              — Hostname, port 8443, URL helpers
 scripts/browser_resume_e2e.py   — Playwright disk-only + resume E2E

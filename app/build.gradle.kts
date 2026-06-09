@@ -59,8 +59,8 @@ android {
         applicationId = "com.example.rubycam"
         minSdk = 26
         targetSdk = 35
-        versionCode = 87
-        versionName = "7.3.4"
+        versionCode = 88
+        versionName = "7.3.5"
     }
 
     signingConfigs {
