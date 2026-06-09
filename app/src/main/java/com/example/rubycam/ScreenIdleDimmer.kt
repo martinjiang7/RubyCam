@@ -7,7 +7,7 @@ import android.view.WindowManager
 
 /**
  * After [IDLE_MS] without [notifyUserActivity], sets window brightness to [DIM_BRIGHTNESS]
- * (20% of full). Dims the whole display including system status and navigation bars.
+ * (5% of full). Dims the whole display including system status and navigation bars.
  * Works on battery and when charging; applies during recording as well as idle preview.
  */
 class ScreenIdleDimmer(private val activity: Activity) {
@@ -60,7 +60,7 @@ class ScreenIdleDimmer(private val activity: Activity) {
 
     companion object {
         private const val IDLE_MS = 60_000L
-        /** Window brightness override: 0.0–1.0 scale (0.2 = 20% of full). */
-        private const val DIM_BRIGHTNESS = 0.2f
+        /** Window brightness override: 0.0–1.0 scale (0.05 = 5% of full). */
+        private const val DIM_BRIGHTNESS = 0.05f
     }
 }

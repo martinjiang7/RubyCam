@@ -95,7 +95,7 @@ What the app does today (v7.3.0)
 
 8. Idle screen dim (always on)
    - ScreenIdleDimmer.kt: after 60 s without human input (touch, buttons, voice),
-     window brightness drops to 20% (`screenBrightness = 0.2`) for the whole display
+     window brightness drops to 5% (`screenBrightness = 0.05`) for the whole display
      including system status and navigation bars — on battery or when charging
    - Applies during idle preview **and during recording**; any interaction restores
      system brightness and restarts the 60 s timer
@@ -146,6 +146,8 @@ What the app does today (v7.3.0)
 ================================================================================
 Version history (high level)
 ================================================================================
+v7.3.2 (2026-06-07): versionCode 85 — **idle dim brightness 5%** (was 20%).
+
 v7.3.1 (2026-06-07): versionCode 84 — **WiFi server idle + login UX:**
   - Idle shutdown waits for open transfers (active client connections); resets idle clock after each request
   - Browser PIN login auto-submits when 4 digits entered (Connect button still works as fallback)
@@ -154,8 +156,8 @@ v7.3.0 (2026-06-01): versionCode 83 — **customizable voice command phrases:**
   - Settings fields for photo / start / stop (comma-separated aliases, saved in prefs)
   - Status line shows current command hints; Vosk model unchanged (match after recognition)
 
-v7.2.1 (2026-06-01): versionCode 82 — **idle dim uses 20% window brightness:**
-  - After 60 s without human input, whole display (incl. system bars) dims via screenBrightness=0.2
+v7.2.1 (2026-06-01): versionCode 82 — **idle dim uses window brightness:**
+  - After 60 s without human input, whole display (incl. system bars) dims via screenBrightness=0.05 (v7.3.2; was 0.2 at release)
   - Applies during recording as well as idle preview
 
 v7.2.0 (2026-05-28): versionCode 81 — **idle screen dim + timelapse recording:**
@@ -291,7 +293,7 @@ PersonDetectionSensitivity.kt   — High / Medium / Low detection thresholds
 RecordSessionController.kt      — Camera2 record path (single path for all modes)
 PersonDetector.kt               — ML Kit pose → person count (configurable thresholds)
 PersonWatchdog.kt               — 2 s / 5 s auto start/stop timers
-ScreenIdleDimmer.kt             — 60 s idle → 20% window brightness (incl. while recording)
+ScreenIdleDimmer.kt             — 60 s idle → 5% window brightness (incl. while recording)
 VoiceCommandPhrases.kt          — User-editable voice command aliases (prefs)
 CaptureResolutionResolver.kt    — JPEG/video size tier selection
 VoskVoiceHelper.kt              — Offline Mandarin commands + shared mic during video
