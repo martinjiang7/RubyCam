@@ -319,8 +319,12 @@ def curl_file_size(base: str, jar_path: Path, file_name: str) -> int:
     raise RuntimeError(f"could not determine file size for {file_name}")
 
 
+def download_disk_path(file_name: str) -> Path:
+    return Path.home() / "Downloads" / file_name
+
+
 def temp_partial_path(file_name: str) -> Path:
-    return Path.home() / "Downloads" / f"{file_name}.vcpartial"
+    return download_disk_path(file_name)
 
 
 def partial_disk_bytes(file_name: str) -> int:
@@ -343,7 +347,7 @@ def snapshot_downloads_listing() -> str:
     if not downloads.is_dir():
         return "(Downloads directory missing)\n"
     lines: list[str] = []
-    for pattern in ("*.vcpartial", "*"):
+    for pattern in ("*",):
         for path in sorted(downloads.glob(pattern)):
             if path.is_file():
                 lines.append(f"{path.stat().st_size:>12}  {path.name}")
@@ -697,22 +701,7 @@ async def click_download_with_save(
 
 
 async def opfs_partial_bytes(page: Page, file_name: str) -> int:
-    temp_name = f"{file_name}.vcpartial"
-    try:
-        return int(
-            await page.evaluate(
-                """async (tempName) => {
-              try {
-                const dir = await navigator.storage.getDirectory();
-                const fh = await dir.getFileHandle(tempName, { create: false });
-                return (await fh.getFile()).size;
-              } catch (e) {
-                return 0;
-              }
-            }""",
-                temp_name,
-            )
-        )
+    return await opfs_final_bytes(page, file_name)
     except Exception as exc:
         if _is_navigation_error(exc):
             return -1
@@ -973,8 +962,6 @@ async def run_agent_disk_browser(
             if len(bundle.filechooser_log) > choosers_before:
                 bundle.record_failure("unexpected_filechooser_on_final_resume")
 
-            if partial_path.exists():
-                bundle.record_failure(f"leftover partial file: {partial_path}")
             if not final_path.is_file():
                 await asyncio.sleep(2)
             if not final_path.is_file():
@@ -1042,7 +1029,7 @@ async def run_manual_browser(
             f"  URL: {entry}\n"
             f"  PIN on phone: {pin_current}\n"
             f"  1. Click '{file_name}' in the browser\n"
-            f"  2. Chrome: Save dialog should default to Downloads (*.vcpartial)\n"
+            f"  2. Chrome: Save dialog saves {file_name} to Downloads\n"
             f"     (NO 'system files' folder error)\n"
             f"  3. Confirm save, wait until progress starts\n"
             f"  4. Interrupt: cancel download or ask operator to stop phone server\n"
@@ -1076,7 +1063,7 @@ async def run_manual_browser(
             f"FINAL — Complete download\n"
             f"  1. Re-login with PIN {pin_new}\n"
             f"  2. Click '{file_name}' — should resume and finish\n"
-            f"  3. Check ~/Downloads for final file (no .vcpartial left)\n"
+            f"  3. Check ~/Downloads for final file {file_name}\n"
             f"  4. DevTools → Application → IndexedDB: only meta:downloadsDir may remain"
         )
         await login(page, entry, pin_new, e2e_opfs=False)
@@ -1085,9 +1072,9 @@ async def run_manual_browser(
             cp = await idb_checkpoint(page, href)
             print(f"[manual] IDB checkpoint after complete: {cp}")
         downloads = Path.home() / "Downloads"
-        partials = list(downloads.glob("*.vcpartial")) if downloads.is_dir() else []
+        partials = []
         finals = list(downloads.glob(file_name)) if downloads.is_dir() else []
-        print(f"[manual] ~/Downloads/*.vcpartial count: {len(partials)}")
+        print(f"[manual] leftover partial count: {len(partials)}")
         print(f"[manual] ~/Downloads/{file_name} exists: {any(p.name == file_name for p in finals)}")
 
         await context.close()
@@ -1228,10 +1215,9 @@ async def clear_idb_all(page: Page) -> None:
 
 
 async def clear_idb_partial_handles(page: Page, file_name: str) -> None:
-    """Simulate stale IDB file handle (partial still on disk)."""
-    temp_name = f"{file_name}.vcpartial"
+    """Simulate stale IDB file handle (file still on disk)."""
     await page.evaluate(
-        """async ([partialKey]) => {
+        """async ([key]) => {
           const db = await new Promise((resolve, reject) => {
             const req = indexedDB.open('RubyCamTransfer', 1);
             req.onupgradeneeded = () => {
@@ -1244,12 +1230,12 @@ async def clear_idb_partial_handles(page: Page, file_name: str) -> None:
           });
           await new Promise((resolve, reject) => {
             const tx = db.transaction('partial', 'readwrite');
-            tx.objectStore('partial').delete(partialKey);
+            tx.objectStore('partial').delete(key);
             tx.oncomplete = () => resolve();
             tx.onerror = () => reject(tx.error);
           });
         }""",
-        [f"file:partial:{temp_name}"],
+        [f"file:download:{file_name}"],
     )
 
 
@@ -1545,8 +1531,6 @@ async def run_agent_chaos_resume(
 
             if len(bundle.filechooser_log) > choosers_before:
                 bundle.record_failure("unexpected_filechooser_on_final_resume")
-            if partial_path.exists():
-                bundle.record_failure(f"leftover partial file: {partial_path}")
             if not final_path.is_file():
                 bundle.record_failure(f"final file missing: {final_path}")
             elif final_path.stat().st_size < file_size - 1024:
@@ -1593,29 +1577,27 @@ async def seed_opfs_final_size(page: Page, file_name: str, file_size: int) -> No
 
 
 async def export_opfs_partial(page: Page, file_name: str) -> list[int]:
-    temp_name = f"{file_name}.vcpartial"
     return await page.evaluate(
-        """async (tempName) => {
+        """async (name) => {
           const dir = await navigator.storage.getDirectory();
-          const fh = await dir.getFileHandle(tempName, { create: false });
+          const fh = await dir.getFileHandle(name, { create: false });
           const buf = await (await fh.getFile()).arrayBuffer();
           return Array.from(new Uint8Array(buf));
         }""",
-        temp_name,
+        file_name,
     )
 
 
 async def import_opfs_partial(page: Page, file_name: str, data: list[int]) -> None:
-    temp_name = f"{file_name}.vcpartial"
     await page.evaluate(
-        """async ([tempName, bytes]) => {
+        """async ([name, bytes]) => {
           const dir = await navigator.storage.getDirectory();
-          const fh = await dir.getFileHandle(tempName, { create: true });
+          const fh = await dir.getFileHandle(name, { create: true });
           const w = await fh.createWritable();
           await w.write(new Uint8Array(bytes));
           await w.close();
         }""",
-        [temp_name, data],
+        [file_name, data],
     )
 
 
@@ -1640,7 +1622,7 @@ async def seed_file_mode_final_handle(page: Page, file_name: str, file_size: int
           });
           await new Promise((resolve, reject) => {
             const tx = db.transaction('partial', 'readwrite');
-            tx.objectStore('partial').put(fh, 'file:final:' + name);
+            tx.objectStore('partial').put(fh, 'file:download:' + name);
             tx.oncomplete = () => resolve();
             tx.onerror = () => reject(tx.error);
           });
@@ -1753,10 +1735,9 @@ async def run_partial_complete_test(
     file_size: int,
     pin: str,
 ) -> None:
-    """Full-size .vcpartial must not show Already on disk; should finalize."""
-    print("[disk-only] === partial complete (full .vcpartial, no .mp4) ===")
+    """Full-size file on disk should skip download (P0 direct .mp4)."""
+    print("[disk-only] === complete file on disk skips download ===")
     entry = f"{base}/?rc_e2e=1"
-    temp_name = f"{file_name}.vcpartial"
     async with async_playwright() as p:
         browser = await p.chromium.launch(
             headless=True,
@@ -1766,7 +1747,7 @@ async def run_partial_complete_test(
         page = await context.new_page()
         await dismiss_dialogs(page)
         await login(page, entry, pin, e2e_opfs=True)
-        await seed_opfs_final_size(page, temp_name, file_size)
+        await seed_opfs_final_size(page, file_name, file_size)
         get_count = {"n": 0}
 
         def on_request(request: Request) -> None:
@@ -1777,29 +1758,10 @@ async def run_partial_complete_test(
 
         page.on("request", on_request)
         await click_download(page, file_name)
-        try:
-            status = await wait_status(page, r"Already on disk", timeout_ms=3000)
-            raise RuntimeError(f"partial complete: must not skip, got: {status.strip()}")
-        except RuntimeError as exc:
-            if "must not skip" in str(exc):
-                raise
-        try:
-            status = await wait_status(page, r"Saved", timeout_ms=15000)
-            print(f"[disk-only] partial complete OK: {status.strip()} (GET x{get_count['n']})")
-        except Exception:
-            has_final = await page.evaluate(
-                """async (name) => {
-              try {
-                const dir = await navigator.storage.getDirectory();
-                await dir.getFileHandle(name, { create: false });
-                return true;
-              } catch (e) { return false; }
-            }""",
-                file_name,
-            )
-            if not has_final:
-                raise RuntimeError("partial complete: expected Saved status or final file in OPFS")
-            print(f"[disk-only] partial complete OK: final file present (GET x{get_count['n']})")
+        status = await wait_status(page, r"Already on disk", timeout_ms=5000)
+        if get_count["n"] != 0:
+            raise RuntimeError(f"complete skip: expected 0 GET, got {get_count['n']}")
+        print(f"[disk-only] complete skip OK: {status.strip()} (GET x{get_count['n']})")
         await context.close()
         await browser.close()
 
@@ -1811,8 +1773,8 @@ async def run_empty_final_partial_resume_test(
     file_size: int,
     pin: str,
 ) -> None:
-    """Empty .mp4 + in-progress .vcpartial must resume, not wrong_final."""
-    print("[disk-only] === empty final + partial resume ===")
+    """In-progress file must resume from byte offset, not wrong_final."""
+    print("[disk-only] === in-progress file resume ===")
     entry = f"{base}/?rc_e2e=1"
     held = 3500
     async with async_playwright() as p:
@@ -1824,7 +1786,6 @@ async def run_empty_final_partial_resume_test(
         page = await context.new_page()
         await dismiss_dialogs(page)
         await login(page, entry, pin, e2e_opfs=True)
-        await seed_opfs_final_size(page, file_name, 0)
         await import_opfs_partial(page, file_name, [0] * held)
         handler, _, _ = make_interrupt_handler(min(held + 4500, file_size - 1))
         await page.route("**/file/**", handler)

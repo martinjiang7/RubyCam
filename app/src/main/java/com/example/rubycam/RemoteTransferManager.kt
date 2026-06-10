@@ -908,13 +908,12 @@ class FileHttpServer(
             append(browserTransferScript())
             append("</head><body>")
             append("<h2>RubyCam \u2014 ").append(files.size).append(" file(s)</h2>")
-            append("<p class='enc-note'>HTTPS encrypts transfers in transit; enter the PIN on the phone to connect. ")
-            append("On Linux, Chrome uses a Save dialog (not Downloads folder access). Navigate to Downloads on first save if needed. ")
-            append("On Windows/Mac you may choose your Downloads folder once. ")
-            append("Resume uses the file on disk; any browser can continue the same <code>*.vcpartial</code>. ")
+            append("<p class='enc-note'>Use Google Chrome. HTTPS encrypts transfers; enter the PIN on the phone to connect. ")
+            append("On first download, save the file to Downloads (navigate there if the dialog opens elsewhere). ")
+            append("Interrupted downloads resume into the same file — no separate temp extension. ")
             append("Safe to stop or restart the server. Download-all streams immediately.</p>")
             append("<div id='vc-resume-top' class='vc-resume-top' role='status'>")
-            append("Partial files on disk below — click <strong>Download</strong> or <strong>Resume</strong> to continue.</div>")
+            append("Incomplete downloads on disk below — click <strong>Resume</strong> to continue.</div>")
             append("<p id='vc-dl-status' class='dl-status' aria-live='polite'></p>")
             append("<div id='vc-dl-progress' class='dl-progress' aria-hidden='true'>")
             append("<div class='dl-progress-track'>")
@@ -1287,7 +1286,7 @@ class FileHttpServer(
             <script>
             (function(){
               var PAINT_MS=200;
-              var PARTIAL_EXT='.vcpartial';
+              var META_FILE_DOWNLOAD_PREFIX='file:download:';
               var prog={phase:'',bytes:0,total:null,dirty:false};
               var lastPaint=0;
               var paintScheduled=false;
@@ -1384,32 +1383,6 @@ class FileHttpServer(
                 var etag=head.headers.get('ETag');
                 return {total:total,finalFilename:finalFilename,etag:etag};
               }
-              function tempFilename(finalName){
-                if(!finalName) return 'download'+PARTIAL_EXT;
-                if(finalName.slice(-PARTIAL_EXT.length)===PARTIAL_EXT) return finalName;
-                return finalName+PARTIAL_EXT;
-              }
-              function isTempFilename(name){
-                return !!name&&name.slice(-PARTIAL_EXT.length)===PARTIAL_EXT;
-              }
-              function finalFromTemp(name){
-                if(!name||!isTempFilename(name)) return name;
-                return name.slice(0,-PARTIAL_EXT.length);
-              }
-              function mergeUint8Arrays(arrays){
-                var total=0,i;
-                for(i=0;i<arrays.length;i++) total+=arrays[i].length;
-                var out=new Uint8Array(total),off=0;
-                for(i=0;i<arrays.length;i++){out.set(arrays[i],off);off+=arrays[i].length;}
-                return out;
-              }
-              function triggerBrowserDownload(blob,filename){
-                var blobUrl=URL.createObjectURL(blob);
-                var a=document.createElement('a');
-                a.href=blobUrl;a.download=filename||'download';a.style.display='none';
-                document.body.appendChild(a);a.click();
-                setTimeout(function(){URL.revokeObjectURL(blobUrl);a.remove();},2000);
-              }
               var IDB_NAME='RubyCamTransfer';
               var IDB_STORE='partial';
               function idbOpen(){
@@ -1454,17 +1427,6 @@ class FileHttpServer(
                     tx.onerror=function(){reject(tx.error);};
                   });
                 }catch(e){}
-              }
-              var META_DOWNLOADS_KEY='meta:downloadsDir';
-              var META_FILE_PARTIAL_PREFIX='file:partial:';
-              var META_FILE_FINAL_PREFIX='file:final:';
-              var META_FILE_FINAL_PENDING_PREFIX='file:final-pending:';
-              async function clearFinalPending(finalFilename){
-                await idbDel(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
-              }
-              async function promoteFinalHandle(finalFilename,handle){
-                await storeFileHandle(META_FILE_FINAL_PREFIX+finalFilename,handle);
-                await clearFinalPending(finalFilename);
               }
               function vcResumeKey(finalFilename){
                 return 'rc_resume:'+(finalFilename||'download');
@@ -1520,9 +1482,7 @@ class FileHttpServer(
                 var a=vcNormalizePickName(picked);
                 var b=vcNormalizePickName(listed);
                 if(a===b) return true;
-                try{
-                  if(a.toLowerCase()===b.toLowerCase()) return true;
-                }catch(te){}
+                try{if(a.toLowerCase()===b.toLowerCase()) return true;}catch(te){}
                 return false;
               }
               function vcFinalCacheKey(finalFilename){
@@ -1545,88 +1505,70 @@ class FileHttpServer(
               function vcClearFinalCache(finalFilename){
                 try{localStorage.removeItem(vcFinalCacheKey(finalFilename));}catch(e){}
               }
-              function probeCompleteFromCache(finalFilename,expectedTotal){
-                var cached=vcReadFinalCache(finalFilename);
-                if(!cached) return null;
-                if(expectedTotal&&cached.size!==expectedTotal) return null;
-                return cached;
-              }
-              async function clearStaleFinalIfUnverified(finalFilename,expectedTotal){
-                var finalRaw=await idbGet(META_FILE_FINAL_PREFIX+finalFilename);
-                if(!finalRaw) return;
-                var finalV=await tryVerifyPartialHandle(finalRaw,false);
-                if(!finalV.ok){
-                  if(finalV.reason==='not_found'){
-                    await idbDel(META_FILE_FINAL_PREFIX+finalFilename);
-                    vcClearFinalCache(finalFilename);
-                  }
-                }else if(expectedTotal&&finalV.size!==expectedTotal){
-                  vcClearFinalCache(finalFilename);
-                }
-              }
-              function preferSavePickerMode(){
-                if(!window.showSaveFilePicker) return false;
-                if(!window.showDirectoryPicker) return true;
-                try{
-                  if(/Linux/i.test(navigator.userAgent)) return true;
-                }catch(e){}
-                return false;
-              }
-              function applyPickerStartIn(opts,startInHandle){
-                if(startInHandle){
-                  opts.startIn=startInHandle;
-                }else if(!preferSavePickerMode()){
-                  try{opts.startIn='downloads';}catch(se){}
-                }
-                return opts;
-              }
-              function savePickerOpts(suggestedName,startInHandle,forFinal){
-                var opts={suggestedName:suggestedName,id:forFinal?'rubycam-final':'rubycam-partial'};
-                return applyPickerStartIn(opts,startInHandle);
-              }
-              function openPickerOpts(startInHandle){
+              function downloadPickerOpts(suggestedName,startInHandle){
                 var opts={
-                  multiple:false,
-                  id:'rubycam-partial',
-                  types:[{description:'Partial download',accept:{'*/*':['.vcpartial']}}]
-                };
-                return applyPickerStartIn(opts,startInHandle);
-              }
-              function openFinalPickerOpts(startInHandle){
-                var opts={
-                  multiple:false,
-                  id:'rubycam-final',
+                  suggestedName:suggestedName,
+                  id:'rubycam-download',
                   types:[{description:'Media file',accept:{'video/*':['.mp4','.mov','.mkv'],'image/*':['.jpg','.jpeg','.png','.webp'],'*/*':[]}}]
                 };
-                return applyPickerStartIn(opts,startInHandle);
+                if(startInHandle) opts.startIn=startInHandle;
+                return opts;
               }
-              async function getPickerStartInHandle(tempName,finalFilename){
-                if(tempName){
-                  var part=await getStoredFileHandle(META_FILE_PARTIAL_PREFIX+tempName);
-                  if(part) return part;
-                }
-                if(finalFilename){
-                  var finPending=await getStoredFileHandle(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
-                  if(finPending) return finPending;
-                  var fin=await getStoredFileHandle(META_FILE_FINAL_PREFIX+finalFilename);
-                  if(fin) return fin;
-                }
-                return null;
+              function openDownloadPickerOpts(startInHandle){
+                var opts={
+                  multiple:false,
+                  id:'rubycam-download',
+                  types:[{description:'Media file',accept:{'video/*':['.mp4','.mov','.mkv'],'image/*':['.jpg','.jpeg','.png','.webp'],'*/*':[]}}]
+                };
+                if(startInHandle) opts.startIn=startInHandle;
+                return opts;
+              }
+              function vcE2eMode(){
+                try{
+                  if(new URLSearchParams(location.search).get('rc_e2e')==='1'){
+                    try{sessionStorage.setItem('rc_e2e','1');}catch(se){}
+                    return true;
+                  }
+                  try{return sessionStorage.getItem('rc_e2e')==='1';}catch(se2){return false;}
+                }catch(e){return false;}
+              }
+              function vcAgentDiskMode(){
+                try{
+                  if(new URLSearchParams(location.search).get('rc_agent_disk')==='1'){
+                    try{sessionStorage.setItem('rc_agent_disk','1');}catch(se){}
+                    return true;
+                  }
+                  try{return sessionStorage.getItem('rc_agent_disk')==='1';}catch(se2){return false;}
+                }catch(e){return false;}
+              }
+              function diskDownloadSupported(){
+                return !!(window.showSaveFilePicker||vcE2eMode()||vcAgentDiskMode());
+              }
+              async function verifyHandlePermission(handle,requestIfNeeded){
+                if(requestIfNeeded===undefined) requestIfNeeded=true;
+                if(!handle||typeof handle.queryPermission!=='function') return true;
+                var mode={mode:'readwrite'};
+                if((await handle.queryPermission(mode))==='granted') return true;
+                if(!requestIfNeeded) return false;
+                if(typeof handle.requestPermission!=='function') return false;
+                return (await handle.requestPermission(mode))==='granted';
               }
               async function getOpfsDownloadsDir(){
                 if(!navigator.storage||!navigator.storage.getDirectory) return null;
                 return navigator.storage.getDirectory();
               }
-              async function getStoredFileHandle(key,requestIfNeeded){
-                var h=await idbGet(key);
-                if(!h) return null;
-                if(await verifyHandlePermission(h,requestIfNeeded!==false)) return h;
-                return null;
+              async function getStoredFileHandle(finalFilename,requestIfNeeded){
+                return idbGet(META_FILE_DOWNLOAD_PREFIX+finalFilename).then(function(h){
+                  if(!h) return null;
+                  return verifyHandlePermission(h,requestIfNeeded!==false).then(function(ok){
+                    return ok?h:null;
+                  });
+                });
               }
-              async function storeFileHandle(key,handle){
-                if(handle) await idbPut(key,handle);
+              async function storeFileHandle(finalFilename,handle){
+                if(handle) await idbPut(META_FILE_DOWNLOAD_PREFIX+finalFilename,handle);
               }
-              async function tryVerifyPartialHandle(handle,requestIfNeeded){
+              async function tryVerifyFileHandle(handle,requestIfNeeded){
                 if(requestIfNeeded===undefined) requestIfNeeded=true;
                 if(!handle) return {ok:false,reason:'missing'};
                 try{
@@ -1644,65 +1586,12 @@ class FileHttpServer(
                   throw e;
                 }
               }
-              function vcIsResuming(disk,name){
-                return !!(disk&&(disk.kind==='partial'||disk.kind==='partial_complete'||disk.kind==='stale_partial'))||vcResumeNeeded(name);
-              }
-              async function recoverPartialHandle(ctx,tempName,finalFilename,diskPartial){
-                var useTemp=tempName;
-                var hadPartial=diskPartial&&(diskPartial.kind==='partial'||diskPartial.kind==='partial_complete');
-                if(hadPartial){
-                  useTemp=diskPartial.tempName||tempName;
-                  var verified=await tryVerifyPartialHandle(diskPartial.handle);
-                  if(verified.ok&&verified.size>0){
-                    return {handle:verified.handle,bytesWritten:verified.size,tempName:useTemp};
-                  }
-                  await idbDel(META_FILE_PARTIAL_PREFIX+useTemp);
-                  vcMarkResumeNeeded(finalFilename);
-                }
-                var tryOpen=vcResumeNeeded(finalFilename)||hadPartial;
-                if(!tryOpen) return null;
-                vcStatus('Select the existing .vcpartial file in Downloads to resume.');
-                var handle=await resolvePartialHandleFileMode(useTemp,finalFilename,null,tryOpen);
-                if(!handle) return null;
-                var verified2=await tryVerifyPartialHandle(handle);
-                if(!verified2.ok){
-                  throw vcErr('stale_handle','Partial file no longer accessible on disk.');
-                }
-                return {handle:verified2.handle,bytesWritten:verified2.size,tempName:useTemp};
-              }
-              async function resolveDiskContext(){
-                if(vcE2eMode()||vcAgentDiskMode()){
-                  var testDir=await getOpfsDownloadsDir();
-                  if(testDir) return {mode:'dir',dirHandle:testDir};
-                }
-                if(preferSavePickerMode()){
-                  await idbDel(META_DOWNLOADS_KEY);
-                  return {mode:'file',dirHandle:null};
-                }
-                var stored=await idbGet(META_DOWNLOADS_KEY);
-                if(stored&&await verifyHandlePermission(stored)){
-                  return {mode:'dir',dirHandle:stored};
-                }
-                if(!window.showDirectoryPicker){
-                  if(window.showSaveFilePicker) return {mode:'file',dirHandle:null};
-                  return null;
-                }
-                vcStatus('Choose your Downloads folder (one time).');
-                try{
-                  var picked=await window.showDirectoryPicker({mode:'readwrite'});
-                  await idbPut(META_DOWNLOADS_KEY,picked);
-                  return {mode:'dir',dirHandle:picked};
-                }catch(e){
-                  if(e&&e.name==='AbortError') return null;
-                  if(window.showSaveFilePicker) return {mode:'file',dirHandle:null};
-                  throw e;
-                }
-              }
-              async function getDownloadsDirIfGranted(){
-                if(vcE2eMode()||vcAgentDiskMode()) return getOpfsDownloadsDir();
-                var stored=await idbGet(META_DOWNLOADS_KEY);
-                if(stored&&await verifyHandlePermission(stored)) return stored;
-                return null;
+              function classifyDownloadSize(size,expectedTotal){
+                if(!expectedTotal) return size>0?'partial':'none';
+                if(size===expectedTotal) return 'complete';
+                if(size>expectedTotal) return 'wrong_final';
+                if(size>0) return 'partial';
+                return 'none';
               }
               async function tryGetFileInDir(dirHandle,name){
                 if(!dirHandle||!name) return null;
@@ -1715,391 +1604,134 @@ class FileHttpServer(
                   throw e;
                 }
               }
-              async function clearStaleCacheIfNoHandles(finalFilename){
-                if(!vcReadFinalCache(finalFilename)) return;
-                var tempName=tempFilename(finalFilename);
-                var hasFinal=await idbGet(META_FILE_FINAL_PREFIX+finalFilename);
-                var hasPending=await idbGet(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
-                var hasPart=await idbGet(META_FILE_PARTIAL_PREFIX+tempName);
-                if(!hasFinal&&!hasPending&&!hasPart){
-                  vcClearFinalCache(finalFilename);
-                }
-              }
-              async function clearStalePendingFinal(finalFilename){
-                var pending=await idbGet(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
-                if(!pending) return;
-                var v=await tryVerifyPartialHandle(pending,false);
-                if(!v.ok&&v.reason==='not_found'){
-                  await idbDel(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
-                }
-              }
-              async function migrateStalePreallocatedFinal(finalFilename,expectedTotal){
-                if(!expectedTotal) return;
-                var finalRaw=await idbGet(META_FILE_FINAL_PREFIX+finalFilename);
-                if(!finalRaw) return;
-                var finalV=await tryVerifyPartialHandle(finalRaw,false);
-                if(!finalV.ok||finalV.size===expectedTotal) return;
-                var tempName=tempFilename(finalFilename);
-                var partRaw=await idbGet(META_FILE_PARTIAL_PREFIX+tempName);
-                if(!partRaw) return;
-                var partV=await tryVerifyPartialHandle(partRaw,false);
-                if(partV.ok&&partV.size>0){
-                  await storeFileHandle(META_FILE_FINAL_PENDING_PREFIX+finalFilename,finalRaw);
-                  await idbDel(META_FILE_FINAL_PREFIX+finalFilename);
-                  vcClearFinalCache(finalFilename);
-                }
-              }
-              async function probeDownloadsForFile(dirHandle,finalFilename,expectedTotal){
+              async function probeDownloadInDir(dirHandle,finalFilename,expectedTotal){
                 if(!dirHandle) return {kind:'none'};
-                var tempName=tempFilename(finalFilename);
-                var partState=null;
-                var partF=await tryGetFileInDir(dirHandle,tempName);
-                if(partF&&partF.size>0){
-                  if(expectedTotal&&partF.size>=expectedTotal){
-                    partState={kind:'partial_complete',size:partF.size,handle:partF.handle,tempName:tempName};
-                  }else{
-                    partState={kind:'partial',size:partF.size,handle:partF.handle,tempName:tempName};
-                  }
-                }
-                var finalF=await tryGetFileInDir(dirHandle,finalFilename);
-                if(finalF){
-                  if(!expectedTotal||finalF.size===expectedTotal){
-                    return {kind:'complete',size:finalF.size,finalFilename:finalFilename};
-                  }
-                  if(partState) return partState;
-                  return {kind:'wrong_final',size:finalF.size,finalFilename:finalFilename};
-                }
-                if(partState) return partState;
-                return {kind:'none'};
-              }
-              async function probeStoredFileHandles(finalFilename,expectedTotal){
-                var tempName=tempFilename(finalFilename);
-                await clearStalePendingFinal(finalFilename);
-                await clearStaleCacheIfNoHandles(finalFilename);
-                await migrateStalePreallocatedFinal(finalFilename,expectedTotal);
-                await clearStaleFinalIfUnverified(finalFilename,expectedTotal);
-                var partRaw=await idbGet(META_FILE_PARTIAL_PREFIX+tempName);
-                var partState=null;
-                if(partRaw){
-                  var partV=await tryVerifyPartialHandle(partRaw,false);
-                  if(partV.ok&&partV.size>0){
-                    if(expectedTotal&&partV.size>=expectedTotal){
-                      partState={kind:'partial_complete',size:partV.size,handle:partV.handle,tempName:tempName};
-                    }else{
-                      partState={kind:'partial',size:partV.size,handle:partV.handle,tempName:tempName};
-                    }
-                  }else if(partV.reason==='prompt'){
-                    partState={kind:'partial',size:0,handle:partRaw,tempName:tempName};
-                  }else if(partV.reason==='not_found'||partV.reason==='denied'){
-                    await idbDel(META_FILE_PARTIAL_PREFIX+tempName);
-                    partState={kind:'stale_partial',tempName:tempName};
-                  }
-                }
-                var finalRaw=await idbGet(META_FILE_FINAL_PREFIX+finalFilename);
-                if(finalRaw){
-                  var finalV=await tryVerifyPartialHandle(finalRaw,false);
-                  if(finalV.ok){
-                    if(!expectedTotal||finalV.size===expectedTotal){
-                      vcWriteFinalCache(finalFilename,finalV.size);
-                      return {kind:'complete',size:finalV.size,finalFilename:finalFilename};
-                    }
-                    if(partState&&(partState.kind==='partial'||partState.kind==='partial_complete')){
-                      return partState;
-                    }
-                    vcClearFinalCache(finalFilename);
-                    return {kind:'wrong_final',size:finalV.size,finalFilename:finalFilename};
-                  }
-                  if(finalV.reason==='not_found'){
-                    await idbDel(META_FILE_FINAL_PREFIX+finalFilename);
-                    vcClearFinalCache(finalFilename);
-                  }else if(finalV.reason==='denied'){
-                    if(partState) return partState;
-                    var cachedDenied=vcReadFinalCache(finalFilename);
-                    if(cachedDenied&&expectedTotal&&cachedDenied.size===expectedTotal){
-                      return {kind:'complete_unverified',finalFilename:finalFilename};
-                    }
-                    return {kind:'complete_unverified',finalFilename:finalFilename};
-                  }else if(finalV.reason==='prompt'){
-                    if(partState&&(partState.kind==='partial'||partState.kind==='partial_complete')){
-                      return partState;
-                    }
-                    var cachedPrompt=vcReadFinalCache(finalFilename);
-                    if(cachedPrompt&&expectedTotal&&cachedPrompt.size===expectedTotal){
-                      return {kind:'complete_unverified',finalFilename:finalFilename};
-                    }
-                    return {kind:'complete_unverified',finalFilename:finalFilename};
-                  }
-                }
-                if(partState) return partState;
-                return {kind:'none'};
-              }
-              function markFileRowOnDisk(row){
-                if(!row) return;
-                row.querySelectorAll('.vc-resume-banner').forEach(function(b){b.remove();});
-                row.classList.remove('vc-has-partial');
-                row.classList.add('vc-on-disk');
-              }
-              async function clearPartialStateForFinal(finalFilename){
-                var tempName=tempFilename(finalFilename);
-                await idbDel(META_FILE_PARTIAL_PREFIX+tempName);
-                await clearFinalPending(finalFilename);
-                vcClearResumeNeeded(finalFilename);
-              }
-              async function openExistingFinalHandle(finalFilename,expectedTotal,options){
-                if(!window.showOpenFilePicker||!expectedTotal) return null;
-                options=options||{};
-                try{
-                  var tempName=tempFilename(finalFilename);
-                  var startIn=await getPickerStartInHandle(tempName,finalFilename);
-                  var handles=await window.showOpenFilePicker(openFinalPickerOpts(startIn));
-                  var opened=handles[0];
-                  if(!opened) return null;
-                  var existing=await opened.getFile();
-                  var nm=existing.name||'';
-                  var nameOk=vcPickNameMatchesListed(nm,finalFilename||'');
-                  if(!nameOk){
-                    if(existing.size===expectedTotal){
-                      if(!confirm('Selected file "'+nm+'" does not exactly match "'+finalFilename+'" but the size matches. Use this file?')){
-                        return null;
-                      }
-                    }else{
-                      alert('Locate is for THIS row only.\nListed file: '+finalFilename+' ('+fmtBytes(expectedTotal)+')\nSelected: '+nm+' ('+fmtBytes(existing.size)+')\n\nDifferent names usually mean different videos. Scroll to the row for "'+nm+'" and click Locate beside that name, OR pick '+finalFilename+' from disk.');
-                      return null;
-                    }
-                  }
-                  if(existing.size!==expectedTotal){
-                    if(options.offerReplace&&confirm('Selected file size ('+fmtBytes(existing.size)+') differs from expected ('+fmtBytes(expectedTotal)+'). Replace with a fresh download?')){
-                      await storeFileHandle(META_FILE_FINAL_PREFIX+finalFilename,opened);
-                      await clearPartialStateForFinal(finalFilename);
-                      vcClearFinalCache(finalFilename);
-                      vcPinOnDisk(finalFilename,expectedTotal);
-                      return {kind:'replace',handle:opened,finalFilename:finalFilename};
-                    }
-                    alert('Selected file size ('+fmtBytes(existing.size)+') does not match expected ('+fmtBytes(expectedTotal)+').');
-                    return null;
-                  }
-                  await storeFileHandle(META_FILE_FINAL_PREFIX+finalFilename,opened);
-                  vcWriteFinalCache(finalFilename,existing.size);
-                  await clearPartialStateForFinal(finalFilename);
-                  vcPinOnDisk(finalFilename,expectedTotal);
-                  return {kind:'complete',size:existing.size,finalFilename:finalFilename};
-                }catch(e){
-                  if(e&&e.name==='AbortError') return null;
-                  throw e;
-                }
-              }
-              async function copyFileToHandle(srcFile,destHandle){
-                var writable=await destHandle.createWritable();
-                try{
-                  if(srcFile.stream){
-                    var reader=srcFile.stream().getReader();
-                    while(true){
-                      var part=await reader.read();
-                      if(part.done) break;
-                      if(part.value&&part.value.length) await writable.write(part.value);
-                    }
-                  }else{
-                    await writable.write(new Uint8Array(await srcFile.arrayBuffer()));
-                  }
-                }finally{
-                  try{await writable.close();}catch(ce){}
-                }
-              }
-              async function pickFinalSaveHandle(finalFilename,startInHandle){
-                if(!window.showSaveFilePicker) return null;
-                if(!startInHandle){
-                  startInHandle=await getPickerStartInHandle(tempFilename(finalFilename),finalFilename);
-                }
-                if(!startInHandle&&preferSavePickerMode()){
-                  vcStatus('Choose where to save '+finalFilename+' (same folder as the partial file).');
-                }
-                try{
-                  return await window.showSaveFilePicker(savePickerOpts(finalFilename,startInHandle,true));
-                }catch(e){
-                  if(e&&e.name==='AbortError') return null;
-                  throw e;
-                }
-              }
-              async function ensureFinalSaveHandle(finalFilename,partialHandle){
-                var existing=await getStoredFileHandle(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
-                if(existing){
-                  var verified=await tryVerifyPartialHandle(existing);
-                  if(verified.ok) return existing;
-                  await idbDel(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
-                }
-                var startIn=partialHandle||await getPickerStartInHandle(tempFilename(finalFilename),finalFilename);
-                var picked=await pickFinalSaveHandle(finalFilename,startIn);
-                if(!picked) return null;
-                await storeFileHandle(META_FILE_FINAL_PENDING_PREFIX+finalFilename,picked);
-                return picked;
-              }
-              async function removePartialHandle(partialHandle){
-                var partialRemoved=false;
-                try{
-                  if(partialHandle&&typeof partialHandle.remove==='function'){
-                    await partialHandle.remove();
-                    partialRemoved=true;
-                  }
-                }catch(re){}
-                return partialRemoved;
-              }
-              async function verifyFinalFileHandle(handle,expectedSize){
-                if(!handle) return {ok:false,reason:'missing'};
-                var verified=await tryVerifyPartialHandle(handle);
-                if(!verified.ok) return {ok:false,reason:verified.reason||'verify_failed'};
-                if(expectedSize&&verified.size!==expectedSize){
-                  return {ok:false,reason:'size_mismatch',size:verified.size};
-                }
-                return {ok:true,size:verified.size,handle:verified.handle||handle};
-              }
-              async function verifyFinalInDir(dirHandle,finalFilename,expectedSize){
-                if(!dirHandle||!finalFilename) return {ok:false,reason:'missing'};
                 var got=await tryGetFileInDir(dirHandle,finalFilename);
-                if(!got) return {ok:false,reason:'not_found'};
-                if(expectedSize&&got.size!==expectedSize){
-                  return {ok:false,reason:'size_mismatch',size:got.size};
-                }
-                return {ok:true,size:got.size,handle:got.handle};
+                if(!got) return {kind:'none'};
+                var kind=classifyDownloadSize(got.size,expectedTotal);
+                if(kind==='complete') return {kind:'complete',size:got.size,finalFilename:finalFilename};
+                if(kind==='wrong_final') return {kind:'wrong_final',size:got.size,finalFilename:finalFilename};
+                return {kind:'partial',size:got.size,handle:got.handle,finalFilename:finalFilename};
               }
-              async function overwriteFinalFromPartial(partialHandle,finalFilename,destHandle,expectedSize){
-                var srcFile=await partialHandle.getFile();
-                var wantSize=expectedSize||srcFile.size;
-                await copyFileToHandle(srcFile,destHandle);
-                var verified=await verifyFinalFileHandle(destHandle,wantSize);
-                if(!verified.ok){
-                  throw vcErr('finalize_failed','Copy to final file failed (partial kept on disk).');
-                }
-                await promoteFinalHandle(finalFilename,destHandle);
-                var partialRemoved=await removePartialHandle(partialHandle);
-                return {name:finalFilename,partialRemoved:partialRemoved,verified:true,finalSize:verified.size};
-              }
-              async function finalizeViaSiblingCopy(partialHandle,finalFilename,expectedSize){
-                if(typeof partialHandle.getParent!=='function') return null;
-                try{
-                  var parent=await partialHandle.getParent();
-                  if(!parent||typeof parent.getFileHandle!=='function') return null;
-                  var dest=await parent.getFileHandle(finalFilename,{create:true});
-                  var srcFile=await partialHandle.getFile();
-                  var wantSize=expectedSize||srcFile.size;
-                  await copyFileToHandle(srcFile,dest);
-                  var verified=await verifyFinalFileHandle(dest,wantSize);
-                  if(!verified.ok) return null;
-                  await promoteFinalHandle(finalFilename,dest);
-                  var partialRemoved=await removePartialHandle(partialHandle);
-                  return {name:finalFilename,partialRemoved:partialRemoved,verified:true,finalSize:verified.size};
-                }catch(e){
-                  console.warn('sibling copy finalize failed',e);
-                  return null;
-                }
-              }
-              async function finalizePartialHandleFileMode(partialHandle,finalFilename,expectedSize){
-                expectedSize=expectedSize||0;
-                var finalHandle=await getStoredFileHandle(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
-                if(!finalHandle){
-                  finalHandle=await getStoredFileHandle(META_FILE_FINAL_PREFIX+finalFilename);
-                }
-                if(finalHandle){
-                  var finalVerified=await tryVerifyPartialHandle(finalHandle);
-                  if(finalVerified.ok){
-                    try{
-                      return await overwriteFinalFromPartial(partialHandle,finalFilename,finalHandle,expectedSize);
-                    }catch(copyErr){
-                      if(copyErr&&copyErr.vcCode==='finalize_failed') throw copyErr;
-                      console.warn('finalize copy to stored final failed',copyErr);
+              async function probeStoredDownload(finalFilename,expectedTotal){
+                await clearStaleFinalIfUnverified(finalFilename,expectedTotal);
+                var raw=await idbGet(META_FILE_DOWNLOAD_PREFIX+finalFilename);
+                if(raw){
+                  var v=await tryVerifyFileHandle(raw,false);
+                  if(v.ok){
+                    var kind=classifyDownloadSize(v.size,expectedTotal);
+                    if(kind==='complete'){
+                      vcWriteFinalCache(finalFilename,v.size);
+                      return {kind:'complete',size:v.size,finalFilename:finalFilename};
                     }
-                  }else if(finalVerified.reason==='not_found'){
-                    await idbDel(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
-                    await idbDel(META_FILE_FINAL_PREFIX+finalFilename);
+                    if(kind==='partial'){
+                      return {kind:'partial',size:v.size,handle:v.handle,finalFilename:finalFilename};
+                    }
+                    vcClearFinalCache(finalFilename);
+                    return {kind:'wrong_final',size:v.size,finalFilename:finalFilename};
+                  }
+                  if(v.reason==='not_found'){
+                    await idbDel(META_FILE_DOWNLOAD_PREFIX+finalFilename);
+                    vcClearFinalCache(finalFilename);
+                    return {kind:'stale',finalFilename:finalFilename};
+                  }
+                  if(v.reason==='denied'||v.reason==='prompt'){
+                    var cached=vcReadFinalCache(finalFilename);
+                    if(cached&&expectedTotal&&cached.size===expectedTotal){
+                      return {kind:'complete_unverified',finalFilename:finalFilename};
+                    }
+                    if(v.reason==='prompt') return {kind:'partial',size:0,handle:raw,finalFilename:finalFilename};
+                    return {kind:'complete_unverified',finalFilename:finalFilename};
                   }
                 }
-                var sibling=await finalizeViaSiblingCopy(partialHandle,finalFilename,expectedSize);
-                if(sibling){
-                  await clearFinalPending(finalFilename);
-                  return sibling;
+                return {kind:'none'};
+              }
+              async function clearStaleFinalIfUnverified(finalFilename,expectedTotal){
+                var raw=await idbGet(META_FILE_DOWNLOAD_PREFIX+finalFilename);
+                if(!raw) return;
+                var v=await tryVerifyFileHandle(raw,false);
+                if(!v.ok&&v.reason==='not_found'){
+                  await idbDel(META_FILE_DOWNLOAD_PREFIX+finalFilename);
+                  vcClearFinalCache(finalFilename);
+                }else if(v.ok&&expectedTotal&&v.size!==expectedTotal){
+                  vcClearFinalCache(finalFilename);
                 }
-                if(typeof partialHandle.move==='function'){
-                  try{
-                    await partialHandle.move(finalFilename);
-                    var moved=await partialHandle.getFile();
-                    if(expectedSize&&moved.size!==expectedSize){
-                      throw vcErr('finalize_failed','Final file size mismatch after rename.');
-                    }
-                    await promoteFinalHandle(finalFilename,partialHandle);
-                    return {name:finalFilename,partialRemoved:true,verified:true,finalSize:moved.size};
-                  }catch(moveErr){
-                    if(moveErr&&moveErr.vcCode==='finalize_failed') throw moveErr;
-                    console.warn('handle.move failed in file mode',moveErr);
-                  }
-                }
-                throw vcErr('finalize_failed','Could not save final file. Your .vcpartial is unchanged — click Finish again.');
               }
               async function probeDiskState(ctx,finalFilename,expectedTotal){
                 if(ctx&&ctx.mode==='dir'&&ctx.dirHandle){
-                  return probeDownloadsForFile(ctx.dirHandle,finalFilename,expectedTotal);
+                  return probeDownloadInDir(ctx.dirHandle,finalFilename,expectedTotal);
                 }
-                return probeStoredFileHandles(finalFilename,expectedTotal);
+                return probeStoredDownload(finalFilename,expectedTotal);
               }
-              async function pickPartialSaveHandle(tempName,finalFilename,startInHandle){
+              function vcIsResuming(disk,name){
+                return !!(disk&&(disk.kind==='partial'||disk.kind==='stale'))||vcResumeNeeded(name);
+              }
+              async function resolveDiskContext(){
+                if(vcE2eMode()||vcAgentDiskMode()){
+                  var testDir=await getOpfsDownloadsDir();
+                  if(testDir) return {mode:'dir',dirHandle:testDir};
+                }
+                if(window.showSaveFilePicker) return {mode:'file',dirHandle:null};
+                return null;
+              }
+              async function pickSaveHandle(finalFilename,startInHandle){
                 if(!window.showSaveFilePicker) throw new Error('Save picker not available.');
+                if(!startInHandle) startInHandle=await getStoredFileHandle(finalFilename,false);
                 if(!startInHandle){
-                  startInHandle=await getPickerStartInHandle(tempName,finalFilename);
-                }
-                if(!startInHandle&&preferSavePickerMode()){
-                  vcStatus('Navigate to Downloads and save '+tempName+' there.');
+                  vcStatus('Navigate to Downloads and save '+finalFilename+' there.');
                 }
                 try{
-                  return await window.showSaveFilePicker(savePickerOpts(tempName,startInHandle,false));
+                  return await window.showSaveFilePicker(downloadPickerOpts(finalFilename,startInHandle));
                 }catch(e){
                   if(e&&e.name==='AbortError') return null;
                   throw e;
                 }
               }
-              async function openPartialSaveHandle(tempName,finalFilename,startInHandle){
+              async function openExistingHandle(finalFilename,startInHandle){
                 if(!window.showOpenFilePicker) return null;
-                if(!startInHandle){
-                  startInHandle=await getPickerStartInHandle(tempName,finalFilename);
-                }
+                if(!startInHandle) startInHandle=await getStoredFileHandle(finalFilename,false);
                 try{
-                  var handles=await window.showOpenFilePicker(openPickerOpts(startInHandle));
-                  return handles[0];
+                  var handles=await window.showOpenFilePicker(openDownloadPickerOpts(startInHandle));
+                  return handles[0]||null;
                 }catch(e){
                   if(e&&e.name==='AbortError') return null;
                   throw e;
                 }
               }
-              async function resolvePartialHandleFileMode(tempName,finalFilename,diskPartial,tryOpenExisting){
-                if(diskPartial&&(diskPartial.kind==='partial'||diskPartial.kind==='partial_complete')){
-                  return diskPartial.handle;
+              async function resolveDownloadHandle(finalFilename,expectedTotal,disk,tryOpenExisting){
+                if(disk&&disk.kind==='partial'&&disk.handle){
+                  var live=await tryVerifyFileHandle(disk.handle);
+                  if(live.ok) return {handle:live.handle,bytesWritten:live.size};
+                  await idbDel(META_FILE_DOWNLOAD_PREFIX+finalFilename);
+                  vcMarkResumeNeeded(finalFilename);
                 }
-                var startIn=await getPickerStartInHandle(tempName,finalFilename);
-                if(tryOpenExisting){
-                  var opened=await openPartialSaveHandle(tempName,finalFilename,startIn);
-                  if(opened){
-                    var existing=await opened.getFile();
-                    if(existing.size>0){
-                      if(existing.name&&tempName&&existing.name!==tempName){
-                        if(!confirm('Selected file "'+existing.name+'" may not match "'+tempName+'". Continue resuming?')){
-                          return null;
-                        }
-                      }
-                      await storeFileHandle(META_FILE_PARTIAL_PREFIX+tempName,opened);
-                      return opened;
-                    }
-                    if(!confirm('Selected partial file is empty.\n\nIf it was recreated or wiped, tap OK to choose where to SAVE a fresh '+tempName+' and restart the download from the beginning.')){
-                      return null;
-                    }
-                  }else{
-                    if(!confirm('No partial file was selected.\n\nIf your .vcpartial was deleted or gone, tap OK to start downloading again — you will pick where to SAVE a new '+tempName+'.')){
-                      return null;
-                    }
+                if(tryOpenExisting||vcResumeNeeded(finalFilename)||(disk&&disk.kind==='stale')){
+                  vcStatus('Select the existing '+finalFilename+' file in Downloads to resume.');
+                  var opened=await openExistingHandle(finalFilename,null);
+                  if(!opened) return null;
+                  var ov=await tryVerifyFileHandle(opened);
+                  if(!ov.ok) throw vcErr('stale_handle','Download file no longer accessible on disk.');
+                  if(expectedTotal&&ov.size>expectedTotal){
+                    throw vcErr('wrong_final','Selected file is larger than expected.');
                   }
-                  try{await idbDel(META_FILE_PARTIAL_PREFIX+tempName);}catch(d0){}
-                  vcClearResumeNeeded(finalFilename);
+                  await storeFileHandle(finalFilename,opened);
+                  return {handle:opened,bytesWritten:ov.size};
                 }
-                var picked=await pickPartialSaveHandle(tempName,finalFilename,startIn);
+                var picked=await pickSaveHandle(finalFilename,null);
                 if(!picked) return null;
-                await storeFileHandle(META_FILE_PARTIAL_PREFIX+tempName,picked);
-                return picked;
+                await storeFileHandle(finalFilename,picked);
+                return {handle:picked,bytesWritten:0};
+              }
+              async function createDownloadInDir(dirHandle,finalFilename){
+                if(!dirHandle) throw new Error('Download folder not available.');
+                if(!await verifyHandlePermission(dirHandle)) throw new Error('Download folder permission denied.');
+                return dirHandle.getFileHandle(finalFilename,{create:true});
+              }
+              async function resolveDownloadHandleDir(dirHandle,finalFilename,expectedTotal,disk){
+                if(disk&&disk.kind==='partial'&&disk.handle){
+                  return {handle:disk.handle,bytesWritten:disk.size};
+                }
+                return {handle:await createDownloadInDir(dirHandle,finalFilename),bytesWritten:0};
               }
               async function notifyFileComplete(fileUrl){
                 try{
@@ -2132,47 +1764,12 @@ class FileHttpServer(
                 }
                 return bytesWritten;
               }
-              async function appendResponseToHandle(handle,res,bytesWritten,total,onProgress){
-                try{
-                if(bytesWritten<=0){
-                  var fresh=await handle.createWritable();
-                  try{
-                    return await readResponseToWritable(res,fresh,0,total,onProgress);
-                  }finally{
-                    try{await fresh.close();}catch(ce){}
-                  }
-                }
-                var writable=await handle.createWritable({keepExistingData:true});
-                var seekOk=false;
-                try{
-                  if(typeof writable.seek==='function'){
-                    await writable.seek(bytesWritten);
-                    seekOk=true;
-                    return await readResponseToWritable(res,writable,bytesWritten,total,onProgress);
-                  }
-                }finally{
-                  if(seekOk){
-                    try{await writable.close();}catch(ce){}
-                  }else{
-                    try{await writable.close();}catch(ce){}
-                  }
-                }
-                var existing=await handle.getFile();
-                var existingU8=new Uint8Array(await existing.arrayBuffer());
-                var merged=await readResponseToBuffer(res,existingU8,onProgress);
-                var rewrite=await handle.createWritable();
-                try{
-                  await rewrite.write(merged.u8);
-                }finally{
-                  try{await rewrite.close();}catch(ce){}
-                }
-                return merged.bytesWritten;
-                }catch(e){
-                  if(e&&e.name==='NotFoundError'){
-                    throw vcErr('stale_handle','Partial file no longer on disk.');
-                  }
-                  throw e;
-                }
+              function mergeUint8Arrays(arrays){
+                var total=0,i;
+                for(i=0;i<arrays.length;i++) total+=arrays[i].length;
+                var out=new Uint8Array(total),off=0;
+                for(i=0;i<arrays.length;i++){out.set(arrays[i],off);off+=arrays[i].length;}
+                return out;
               }
               async function readResponseToBuffer(res,existingU8,onProgress){
                 var parts=existingU8&&existingU8.byteLength?[existingU8]:[];
@@ -2201,13 +1798,48 @@ class FileHttpServer(
                 }
                 return {u8:mergeUint8Arrays(parts),bytesWritten:bytesWritten};
               }
+              async function appendResponseToHandle(handle,res,bytesWritten,total,onProgress){
+                try{
+                  if(bytesWritten<=0){
+                    var fresh=await handle.createWritable();
+                    try{
+                      return await readResponseToWritable(res,fresh,0,total,onProgress);
+                    }finally{
+                      try{await fresh.close();}catch(ce){}
+                    }
+                  }
+                  var writable=await handle.createWritable({keepExistingData:true});
+                  var seekOk=false;
+                  try{
+                    if(typeof writable.seek==='function'){
+                      await writable.seek(bytesWritten);
+                      seekOk=true;
+                      return await readResponseToWritable(res,writable,bytesWritten,total,onProgress);
+                    }
+                  }finally{
+                    try{await writable.close();}catch(ce){}
+                  }
+                  var existing=await handle.getFile();
+                  var existingU8=new Uint8Array(await existing.arrayBuffer());
+                  var merged=await readResponseToBuffer(res,existingU8,onProgress);
+                  var rewrite=await handle.createWritable();
+                  try{
+                    await rewrite.write(merged.u8);
+                  }finally{
+                    try{await rewrite.close();}catch(ce){}
+                  }
+                  return merged.bytesWritten;
+                }catch(e){
+                  if(e&&e.name==='NotFoundError'){
+                    throw vcErr('stale_handle','Download file no longer on disk.');
+                  }
+                  throw e;
+                }
+              }
               async function resolveFileTotal(url,total,finalFilename){
                 var head=await vcFetchServer(url,{method:'HEAD',credentials:'include'});
                 if(!head.ok) throw vcErr('network','Phone server not ready (HTTP '+head.status+'). Wait for connection, then try again.');
                 return parseFileTotalHeaders(head,total,finalFilename);
-              }
-              async function vcPreflightDownload(url,total,finalFilename){
-                return resolveFileTotal(url,total,finalFilename);
               }
               function fetchRangeHeaders(bytesWritten,etag){
                 var h={};
@@ -2215,122 +1847,39 @@ class FileHttpServer(
                 if(bytesWritten>0&&etag) h['If-Range']=etag;
                 return h;
               }
-              async function removePartialFromDir(dirHandle,tempName){
-                if(!dirHandle||!tempName||typeof dirHandle.removeEntry!=='function') return;
-                try{await dirHandle.removeEntry(tempName);}catch(re){}
+              async function removeFromDir(dirHandle,name){
+                if(!dirHandle||!name||typeof dirHandle.removeEntry!=='function') return;
+                try{await dirHandle.removeEntry(name);}catch(re){}
               }
-              async function checkResumeRangeResponse(res,bytesWritten,sentRange,dirHandle,tempName){
+              async function checkResumeRangeResponse(res,bytesWritten,sentRange,dirHandle,finalFilename){
                 if(bytesWritten<=0||!sentRange||res.status!==200) return;
-                await removePartialFromDir(dirHandle,tempName);
-                throw new Error('File changed on phone — partial download cleared. Please start again.');
+                await removeFromDir(dirHandle,finalFilename);
+                throw new Error('File changed on phone — local file cleared. Please start again.');
               }
-              function vcE2eMode(){
-                try{
-                  if(new URLSearchParams(location.search).get('rc_e2e')==='1'){
-                    try{sessionStorage.setItem('rc_e2e','1');}catch(se){}
-                    return true;
-                  }
-                  try{return sessionStorage.getItem('rc_e2e')==='1';}catch(se2){return false;}
-                }catch(e){return false;}
-              }
-              function vcAgentDiskMode(){
-                try{
-                  if(new URLSearchParams(location.search).get('rc_agent_disk')==='1'){
-                    try{sessionStorage.setItem('rc_agent_disk','1');}catch(se){}
-                    return true;
-                  }
-                  try{return sessionStorage.getItem('rc_agent_disk')==='1';}catch(se2){return false;}
-                }catch(e){return false;}
-              }
-              async function mirrorPartialToDownloads(tempName,handle,bytesWritten){
+              async function mirrorToDownloads(finalFilename,handle,bytesWritten){
                 if(!vcAgentDiskMode()||!handle||bytesWritten<=0) return;
                 try{
                   var agentFile=await handle.getFile();
                   var blob=agentFile.slice(0,bytesWritten);
-                  await fetch('http://127.0.0.1:9876/mirror?'+new URLSearchParams({name:tempName}),{
+                  await fetch('http://127.0.0.1:9876/mirror?'+new URLSearchParams({name:finalFilename}),{
                     method:'POST',body:blob
                   });
                 }catch(mirErr){console.warn('agent disk mirror failed',mirErr);}
               }
-              function diskDownloadSupported(){
-                return !!(window.showDirectoryPicker||window.showSaveFilePicker||vcE2eMode()||vcAgentDiskMode());
-              }
-              async function verifyHandlePermission(handle,requestIfNeeded){
-                if(requestIfNeeded===undefined) requestIfNeeded=true;
-                if(!handle||typeof handle.queryPermission!=='function') return true;
-                var mode={mode:'readwrite'};
-                if((await handle.queryPermission(mode))==='granted') return true;
-                if(!requestIfNeeded) return false;
-                if(typeof handle.requestPermission!=='function') return false;
-                return (await handle.requestPermission(mode))==='granted';
-              }
-              async function createPartialInDir(dirHandle,tempName){
-                if(!dirHandle) throw new Error('Downloads folder not available.');
-                if(!await verifyHandlePermission(dirHandle)) throw new Error('Downloads folder permission denied.');
-                return dirHandle.getFileHandle(tempName,{create:true});
-              }
-              async function finalizePartialHandle(dirHandle,handle,finalFilename,tempName,ctx,expectedSize){
-                expectedSize=expectedSize||0;
-                if(ctx&&ctx.mode==='file'){
-                  return finalizePartialHandleFileMode(handle,finalFilename,expectedSize);
-                }
-                if(typeof handle.move==='function'){
-                  try{
-                    await handle.move(finalFilename);
-                    var movedOk=await verifyFinalInDir(dirHandle,finalFilename,expectedSize);
-                    if(!movedOk.ok){
-                      throw vcErr('finalize_failed','Final file missing or wrong size after rename.');
-                    }
-                    return {name:finalFilename,partialRemoved:true,verified:true,finalSize:movedOk.size};
-                  }catch(moveErr){
-                    if(moveErr&&moveErr.vcCode==='finalize_failed') throw moveErr;
-                    console.warn('handle.move failed, falling back to copy',moveErr);
-                  }
-                }
-                if(dirHandle){
-                  try{
-                    var dest=await dirHandle.getFileHandle(finalFilename,{create:true});
-                    var srcFile=await handle.getFile();
-                    await copyFileToHandle(srcFile,dest);
-                    var copiedOk=await verifyFinalInDir(dirHandle,finalFilename,expectedSize||srcFile.size);
-                    if(!copiedOk.ok){
-                      throw vcErr('finalize_failed','Copy to final file failed (partial kept on disk).');
-                    }
-                    var dirPartialRemoved=false;
-                    try{
-                      if(typeof handle.remove==='function'){
-                        await handle.remove();
-                        dirPartialRemoved=true;
-                      }
-                    }catch(re){}
-                    return {name:finalFilename,partialRemoved:dirPartialRemoved,verified:true,finalSize:copiedOk.size};
-                  }catch(e){
-                    if(e&&e.vcCode==='finalize_failed') throw e;
-                    console.warn('dir finalize copy failed',e);
-                  }
-                }
-                throw vcErr('finalize_failed','Could not save final file. Your .vcpartial is unchanged — click Finish again.');
-              }
-              async function vcDownloadLoop(url,handle,bytesWritten,total,fileEtag,ctx,dirHandle,tempName,finalFilename){
+              async function vcDownloadLoop(url,handle,bytesWritten,total,fileEtag,ctx,dirHandle,finalFilename){
                 while(total==null||bytesWritten<total){
                   var rangeHdrs=fetchRangeHeaders(bytesWritten,fileEtag);
                   var sentRange=bytesWritten>0;
-                  var opts={credentials:'include',headers:rangeHdrs};
-                  var res;
-                  try{res=await vcFetchServer(url,opts);}
-                  catch(netErr){
-                    await mirrorPartialToDownloads(tempName,handle,bytesWritten);
-                    throw netErr.vcCode?netErr:vcErr('truncated','Network error: '+(netErr&&netErr.message?netErr.message:String(netErr)));
-                  }
+                  var res=await vcFetchServer(url,{credentials:'include',headers:rangeHdrs});
                   if(res.status===416){
                     if(bytesWritten<=0){
-                      await removePartialFromDir(dirHandle,tempName);
+                      if(ctx.mode==='dir') await removeFromDir(dirHandle,finalFilename);
                       bytesWritten=0;
                       if(ctx.mode==='dir'){
-                        handle=await createPartialInDir(dirHandle,tempName);
+                        handle=await createDownloadInDir(dirHandle,finalFilename);
                       }else{
-                        vcStatus('Select the existing .vcpartial file in Downloads to resume.');
-                        handle=await resolvePartialHandleFileMode(tempName,finalFilename,null,true);
+                        vcStatus('Select the existing '+finalFilename+' file in Downloads to resume.');
+                        handle=await resolveDownloadHandle(finalFilename,total,null,true).then(function(r){return r?r.handle:null;});
                         if(!handle) return null;
                       }
                       res=await vcFetchServer(url,{credentials:'include'});
@@ -2340,10 +1889,8 @@ class FileHttpServer(
                     }
                   }
                   if(res.status!==200&&res.status!==206) throw new Error('HTTP '+res.status);
-                  if(bytesWritten===0){
-                    await storeFileHandle(META_FILE_PARTIAL_PREFIX+tempName,handle);
-                  }
-                  await checkResumeRangeResponse(res,bytesWritten,sentRange,dirHandle,tempName);
+                  if(bytesWritten===0) await storeFileHandle(finalFilename,handle);
+                  await checkResumeRangeResponse(res,bytesWritten,sentRange,dirHandle,finalFilename);
                   if(total==null){
                     var cr=res.headers.get('Content-Range');
                     if(cr){
@@ -2356,73 +1903,51 @@ class FileHttpServer(
                       else if(lh&&res.status===206) total=bytesWritten+parseInt(lh,10);
                     }
                     var pf2=res.headers.get('X-RubyCam-Plain-Filename');
-                    if(pf2){finalFilename=pf2;tempName=tempFilename(finalFilename);}
+                    if(pf2) finalFilename=pf2;
                   }
                   var before=bytesWritten;
                   bytesWritten=await appendResponseToHandle(handle,res,bytesWritten,total,function(bw,t){
                     vcSetProgress(bytesWritten>0?'Resuming…':'Saving…',bw,t);
                   });
-                  await mirrorPartialToDownloads(tempName,handle,bytesWritten);
+                  await mirrorToDownloads(finalFilename,handle,bytesWritten);
                   if(res.status===200&&bytesWritten>=total) break;
                   if(res.status===200&&sentRange) break;
                   if(bytesWritten===before) break;
                 }
-                return {handle:handle,bytesWritten:bytesWritten,total:total,tempName:tempName,finalFilename:finalFilename,fileEtag:fileEtag};
+                return {handle:handle,bytesWritten:bytesWritten,total:total,finalFilename:finalFilename,fileEtag:fileEtag};
               }
-              async function downloadPlainToDisk(url,finalFilename,total,ctx,diskPartial,targetFinalHandle){
-                if(!ctx) throw vcErr('unsupported','Downloads folder not available.');
+              async function downloadPlainToDisk(url,finalFilename,total,ctx,disk,targetFinalHandle){
+                if(!ctx) throw vcErr('unsupported','Chrome Save/Open file access required.');
                 var dirHandle=ctx.mode==='dir'?ctx.dirHandle:null;
                 var handle=null;
                 var bytesWritten=0;
-                var tempName=tempFilename(finalFilename);
                 var fileEtag=null;
-                var skipFinalize=false;
                 if(targetFinalHandle){
                   handle=targetFinalHandle;
                   bytesWritten=0;
-                  skipFinalize=true;
                   var metaReplace=await resolveFileTotal(url,total,finalFilename);
                   total=metaReplace.total;
                   finalFilename=metaReplace.finalFilename;
-                  tempName=tempFilename(finalFilename);
                   fileEtag=metaReplace.etag||null;
-                }else{
-                var recovered=await recoverPartialHandle(ctx,tempName,finalFilename,diskPartial);
-                if(recovered){
-                  handle=recovered.handle;
-                  bytesWritten=recovered.bytesWritten;
-                  tempName=recovered.tempName||tempName;
+                }else if(disk&&disk.kind==='partial'&&disk.handle){
+                  handle=disk.handle;
+                  bytesWritten=disk.size;
                 }else{
                   var metaHead=await resolveFileTotal(url,total,finalFilename);
                   total=metaHead.total;
                   finalFilename=metaHead.finalFilename;
-                  tempName=tempFilename(finalFilename);
                   fileEtag=metaHead.etag||null;
                   if(ctx.mode==='dir'){
-                    handle=await createPartialInDir(dirHandle,tempName);
+                    var dirResolved=await resolveDownloadHandleDir(dirHandle,finalFilename,total,disk);
+                    handle=dirResolved.handle;
+                    bytesWritten=dirResolved.bytesWritten;
                   }else{
-                    var tryOpen=vcResumeNeeded(finalFilename);
-                    if(tryOpen){
-                      vcStatus('Select the existing .vcpartial file in Downloads to resume.');
-                    }else if(preferSavePickerMode()){
-                      vcStatus('Navigate to Downloads and save '+tempName+' there.');
-                    }
-                    handle=await resolvePartialHandleFileMode(tempName,finalFilename,null,tryOpen);
-                    if(!handle) return null;
+                    var tryOpen=vcResumeNeeded(finalFilename)||(disk&&disk.kind==='stale');
+                    var fileResolved=await resolveDownloadHandle(finalFilename,total,disk,tryOpen);
+                    if(!fileResolved) return null;
+                    handle=fileResolved.handle;
+                    bytesWritten=fileResolved.bytesWritten;
                   }
-                  bytesWritten=0;
-                }
-                }
-                if(!skipFinalize){
-                if(ctx.mode==='file'&&diskPartial&&diskPartial.kind==='partial_complete'){
-                  var finalPick=await ensureFinalSaveHandle(finalFilename,handle);
-                  if(!finalPick){
-                    throw vcErr('finalize_failed','Choose where to save the final file, or click Finish again later.');
-                  }
-                }
-                if(bytesWritten>0){
-                  await storeFileHandle(META_FILE_PARTIAL_PREFIX+tempName,handle);
-                }
                 }
                 if(bytesWritten>0&&(!total||!fileEtag)){
                   var headR=await vcFetchServer(url,{method:'HEAD',credentials:'include'});
@@ -2433,101 +1958,87 @@ class FileHttpServer(
                     var plR=headR.headers.get('X-RubyCam-Plain-Length');
                     if(plR&&!total) total=parseInt(plR,10);
                     var pfH=headR.headers.get('X-RubyCam-Plain-Filename');
-                    if(pfH){finalFilename=pfH;tempName=tempFilename(finalFilename);}
+                    if(pfH) finalFilename=pfH;
                   }
                 }
                 try{
-                  var loopResult=await vcDownloadLoop(url,handle,bytesWritten,total,fileEtag,ctx,dirHandle,tempName,finalFilename);
+                  var loopResult=await vcDownloadLoop(url,handle,bytesWritten,total,fileEtag,ctx,dirHandle,finalFilename);
                   if(!loopResult) return null;
                   handle=loopResult.handle;
                   bytesWritten=loopResult.bytesWritten;
                   total=loopResult.total;
-                  tempName=loopResult.tempName;
                   finalFilename=loopResult.finalFilename;
                 }catch(e){
-                  await mirrorPartialToDownloads(tempName,handle,bytesWritten);
+                  await mirrorToDownloads(finalFilename,handle,bytesWritten);
                   throw e;
                 }
                 if(total&&bytesWritten<total){
-                  await mirrorPartialToDownloads(tempName,handle,bytesWritten);
+                  await mirrorToDownloads(finalFilename,handle,bytesWritten);
                   throw vcErr('truncated','Download incomplete: '+bytesWritten+' of '+total+' bytes');
                 }
-                var finResult;
-                if(skipFinalize){
-                  finResult={name:finalFilename,partialRemoved:true,verified:true};
-                  vcWriteFinalCache(finalFilename,total||bytesWritten);
-                }else{
-                finResult=await finalizePartialHandle(dirHandle,handle,finalFilename,tempName,ctx,total||bytesWritten);
-                if(!finResult||!finResult.name||!finResult.verified){
-                  throw vcErr('finalize_failed','Could not save final file. Your .vcpartial is unchanged — click Finish again.');
+                if(total&&bytesWritten!==total){
+                  throw vcErr('truncated','Download size mismatch: '+bytesWritten+' of '+total+' bytes');
                 }
-                vcWriteFinalCache(finalFilename,finResult.finalSize||total||bytesWritten);
-                }
-                if(!finResult||!finResult.name) return null;
-                var savedName=finResult.name;
+                vcWriteFinalCache(finalFilename,total||bytesWritten);
                 vcClearResumeNeeded(finalFilename);
-                if(!skipFinalize){
-                await idbDel(META_FILE_PARTIAL_PREFIX+tempName);
-                }
                 if(vcAgentDiskMode()&&handle){
                   try{
                     var doneFile=await handle.getFile();
-                    await fetch('http://127.0.0.1:9876/mirror?'+new URLSearchParams({name:savedName}),{
+                    await fetch('http://127.0.0.1:9876/mirror?'+new URLSearchParams({name:finalFilename}),{
                       method:'POST',body:doneFile
                     });
-                    if(finResult.partialRemoved){
-                      await fetch('http://127.0.0.1:9876/delete?'+new URLSearchParams({name:tempName}),{method:'POST'});
-                    }
-                  }catch(agentFinErr){console.warn('agent disk finalize mirror failed',agentFinErr);}
+                  }catch(agentFinErr){console.warn('agent disk mirror failed',agentFinErr);}
                 }
                 await notifyFileComplete(url);
-                if(!finResult.partialRemoved){
-                  return {
-                    bytes:bytesWritten,
-                    warnPartial:true,
-                    warnAnchor:false
-                  };
-                }
                 return bytesWritten;
               }
-              async function downloadOneShotPlain(url,finalFilename,total){
-                vcSetProgress('Downloading…',0,total);
-                var res=await fetch(url,{credentials:'include'});
-                if(!res.ok) throw new Error('HTTP '+res.status);
-                var pf=res.headers.get('X-RubyCam-Plain-Filename');
-                if(pf) finalFilename=pf;
-                var pl=res.headers.get('X-RubyCam-Plain-Length');
-                if(pl) total=parseInt(pl,10);
-                if(!res.body||!res.body.getReader){
-                  var buf=await res.arrayBuffer();
-                  triggerBrowserDownload(new Blob([buf]),finalFilename);
-                  await notifyFileComplete(url);
-                  return buf.byteLength;
-                }
-                var reader=res.body.getReader();
-                var parts=[];
-                var received=0;
-                while(true){
-                  var part=await reader.read();
-                  if(part.done) break;
-                  if(part.value&&part.value.length){
-                    parts.push(part.value);
-                    received+=part.value.length;
-                    vcSetProgress('Downloading…',received,total);
-                  }
-                }
-                triggerBrowserDownload(new Blob(parts),finalFilename);
-                await notifyFileComplete(url);
-                return received;
-              }
-              async function saveStreamToDisk(filename,bodyReader,total){
-                var handle;
+              async function openExistingFinalHandle(finalFilename,expectedTotal,options){
+                if(!window.showOpenFilePicker||!expectedTotal) return null;
+                options=options||{};
                 try{
-                  handle=await window.showSaveFilePicker(savePickerOpts(filename,null,true));
+                  var startIn=await getStoredFileHandle(finalFilename,false);
+                  var handles=await window.showOpenFilePicker(openDownloadPickerOpts(startIn));
+                  var opened=handles[0];
+                  if(!opened) return null;
+                  var existing=await opened.getFile();
+                  var nm=existing.name||'';
+                  if(!vcPickNameMatchesListed(nm,finalFilename||'')){
+                    if(existing.size===expectedTotal){
+                      if(!confirm('Selected file "'+nm+'" does not exactly match "'+finalFilename+'" but the size matches. Use this file?')){
+                        return null;
+                      }
+                    }else{
+                      alert('Listed file: '+finalFilename+' ('+fmtBytes(expectedTotal)+')\nSelected: '+nm+' ('+fmtBytes(existing.size)+')\n\nPick the matching file for this row.');
+                      return null;
+                    }
+                  }
+                  if(existing.size!==expectedTotal){
+                    if(options.offerReplace&&confirm('Selected file size ('+fmtBytes(existing.size)+') differs from expected ('+fmtBytes(expectedTotal)+'). Replace with a fresh download?')){
+                      await storeFileHandle(finalFilename,opened);
+                      vcClearFinalCache(finalFilename);
+                      vcPinOnDisk(finalFilename,expectedTotal);
+                      return {kind:'replace',handle:opened,finalFilename:finalFilename};
+                    }
+                    if(existing.size>0&&existing.size<expectedTotal){
+                      await storeFileHandle(finalFilename,opened);
+                      vcMarkResumeNeeded(finalFilename);
+                      return {kind:'partial',handle:opened,size:existing.size,finalFilename:finalFilename};
+                    }
+                    alert('Selected file size ('+fmtBytes(existing.size)+') does not match expected ('+fmtBytes(expectedTotal)+').');
+                    return null;
+                  }
+                  await storeFileHandle(finalFilename,opened);
+                  vcWriteFinalCache(finalFilename,existing.size);
+                  vcPinOnDisk(finalFilename,expectedTotal);
+                  return {kind:'complete',size:existing.size,finalFilename:finalFilename};
                 }catch(e){
                   if(e&&e.name==='AbortError') return null;
                   throw e;
                 }
+              }
+              async function saveStreamToDisk(filename,bodyReader,total){
+                var handle=await pickSaveHandle(filename,null);
+                if(!handle) return null;
                 var writable=await handle.createWritable();
                 var bytesWritten=0;
                 try{
@@ -2543,9 +2054,15 @@ class FileHttpServer(
                     }
                   }
                 }finally{
-                  await writable.close();
+                  try{await writable.close();}catch(ce){}
                 }
                 return bytesWritten;
+              }
+              function markFileRowOnDisk(row){
+                if(!row) return;
+                row.querySelectorAll('.vc-resume-banner').forEach(function(b){b.remove();});
+                row.classList.remove('vc-has-partial');
+                row.classList.add('vc-on-disk');
               }
               var vcDownloadBusy=false;
               window.vcDownload=async function(ev,el){
@@ -2557,22 +2074,15 @@ class FileHttpServer(
                 var total=parseInt(el.getAttribute('data-plain-length')||'0',10)||null;
                 vcClearProgress();
                 try{
+                  if(!diskDownloadSupported()){
+                    vcClearProgress();
+                    alert('Use Google Chrome to download with resume support.');
+                    return false;
+                  }
                   var ctx=await resolveDiskContext();
                   if(!ctx){
-                    if(!diskDownloadSupported()){
-                      if(!confirm('This browser cannot resume downloads. Download in one session?')){
-                        vcClearProgress();
-                        return false;
-                      }
-                      var oneShot=await downloadOneShotPlain(url,name,total);
-                      vcClearProgress();
-                      vcStatus('Saved '+name+' ('+fmtBytes(oneShot)+')');
-                      vcRefreshPartialUi();
-                      setTimeout(function(){location.assign('/');},200);
-                      return false;
-                    }
                     vcClearProgress();
-                    vcStatus('Downloads access required for resume.');
+                    vcStatus('Chrome file access required.');
                     return false;
                   }
                   var disk=await probeDiskState(ctx,name,total);
@@ -2584,15 +2094,10 @@ class FileHttpServer(
                   if(disk.kind==='wrong_final'){
                     vcUnpinOnDisk(name);
                     vcClearFinalCache(name);
-                    var retryProbe=await probeDiskState(ctx,name,total);
-                    if(retryProbe.kind==='partial'||retryProbe.kind==='partial_complete'){
-                      disk=retryProbe;
-                    }else{
-                      vcClearProgress();
-                      alert('File on disk has wrong size. Delete '+name+' or its .vcpartial file and try again.');
-                      vcRefreshPartialUi();
-                      return false;
-                    }
+                    vcClearProgress();
+                    alert('File on disk has wrong size. Delete '+name+' and try again.');
+                    vcRefreshPartialUi();
+                    return false;
                   }
                   var targetFinalHandle=null;
                   if(ctx.mode==='file'&&!vcIsResuming(disk,name)&&total&&disk.kind==='complete_unverified'){
@@ -2607,48 +2112,36 @@ class FileHttpServer(
                     if(openedFinal&&openedFinal.kind==='replace'){
                       targetFinalHandle=openedFinal.handle;
                       disk={kind:'none'};
+                    }else if(openedFinal&&openedFinal.kind==='partial'){
+                      disk=openedFinal;
                     }else{
                       disk={kind:'none'};
                     }
                   }
-                  var diskPartial=null;
-                  if(disk.kind==='partial'||disk.kind==='partial_complete'){
-                    if(disk.kind==='partial_complete'){
-                      vcSetProgress('Finishing…',disk.size,total);
-                    }else{
-                      vcSetProgress('Resuming…',disk.size,total);
-                    }
-                    diskPartial=disk;
-                  }else if(disk.kind==='stale_partial'){
-                    vcMarkResumeNeeded(name);
-                    vcSetProgress('Resuming…',0,total);
-                  }else if(ctx.mode==='file'&&vcResumeNeeded(name)){
+                  if(disk.kind==='partial'){
+                    vcSetProgress('Resuming…',disk.size,total);
+                  }else if(disk.kind==='stale'||vcResumeNeeded(name)){
                     vcSetProgress('Resuming…',0,total);
                   }else{
                     vcSetProgress('Saving…',0,total);
                   }
                   if(vcIsResuming(disk,name)){
                     try{
-                      await vcPreflightDownload(url,total,name);
+                      await resolveFileTotal(url,total,name);
                     }catch(prefErr){
                       vcMarkResumeNeeded(name);
                       vcClearProgress();
                       vcStatus('Phone unreachable — wait for server, then click Download again.');
                       vcRefreshPartialUi();
                       var prefMsg=(prefErr&&prefErr.message)?prefErr.message:String(prefErr);
-                      alert('Cannot reach the phone yet.\n\nWait until the RubyCam server is running, then click Download again.\nYour partial file on disk is unchanged.\n\n('+prefMsg+')');
+                      alert('Cannot reach the phone yet.\n\nWait until the RubyCam server is running, then click Download again.\nYour file on disk is unchanged.\n\n('+prefMsg+')');
                       return false;
                     }
                   }
-                  var saved=await downloadPlainToDisk(url,name,total,ctx,diskPartial,targetFinalHandle);
+                  var saved=await downloadPlainToDisk(url,name,total,ctx,disk,targetFinalHandle);
                   if(saved===null){vcClearProgress();return false;}
                   vcClearProgress();
-                  var savedBytes=typeof saved==='object'?saved.bytes:saved;
-                  var statusMsg='Saved '+name+' ('+fmtBytes(savedBytes)+')';
-                  if(typeof saved==='object'&&saved.warnPartial){
-                    statusMsg+=' If a leftover .vcpartial remains in Downloads, delete it manually.';
-                  }
-                  vcStatus(statusMsg);
+                  vcStatus('Saved '+name+' ('+fmtBytes(saved)+')');
                   if(total) vcPinOnDisk(name,total);
                   vcRefreshPartialUi();
                   setTimeout(function(){location.assign('/');},200);
@@ -2658,35 +2151,28 @@ class FileHttpServer(
                   if(e&&e.vcCode==='truncated'){
                     vcUnpinOnDisk(name);
                     vcMarkResumeNeeded(name);
-                    vcStatus('Interrupted — click Download again to resume from disk.');
+                    vcStatus('Interrupted — click Download again to resume.');
                     vcRefreshPartialUi();
-                    alert('Download interrupted: '+msg+'\n\nClick Download again to resume from the .vcpartial file in Downloads.');
+                    alert('Download interrupted: '+msg+'\n\nClick Download again and select the same file to resume.');
                   }else if(e&&e.vcCode==='stale_handle'){
                     vcUnpinOnDisk(name);
-                    var staleTemp=tempFilename(name);
-                    await idbDel(META_FILE_PARTIAL_PREFIX+staleTemp);
+                    await idbDel(META_FILE_DOWNLOAD_PREFIX+name);
                     vcMarkResumeNeeded(name);
-                    vcStatus('Partial file not found — click Download and select the .vcpartial file.');
+                    vcStatus('File not found — click Download and select '+name+' again.');
                     vcRefreshPartialUi();
-                    alert('Partial file not found on disk. Click Download again and select the .vcpartial file in Downloads.');
-                  }else if(e&&e.vcCode==='finalize_failed'){
-                    vcMarkResumeNeeded(name);
-                    vcClearProgress();
-                    vcStatus('Click Finish to save from your .vcpartial file.');
-                    vcRefreshPartialUi();
-                    alert(msg);
+                    alert('Download file not found on disk. Click Download again and select '+name+' in Downloads.');
                   }else if(e&&(e.vcCode==='network'||vcIsNetworkError(e))){
                     vcMarkResumeNeeded(name);
                     vcClearProgress();
                     vcStatus('Phone unreachable — wait for server, then click Download again.');
                     vcRefreshPartialUi();
-                    alert('Cannot reach the phone yet.\n\nWait until the RubyCam server is running, then click Download again.\nYour partial file on disk is unchanged.');
+                    alert('Cannot reach the phone yet.\n\nWait until the RubyCam server is running, then click Download again.\nYour file on disk is unchanged.');
                   }else{
                     vcClearProgress();
                     vcStatus('');
                     if(vcResumeNeeded(name)||msg.indexOf('File changed on phone')>=0){
                       vcMarkResumeNeeded(name);
-                      vcStatus('Click Download again to resume from disk.');
+                      vcStatus('Click Download again to resume.');
                     }
                     alert('Download failed: '+msg);
                   }
@@ -2703,6 +2189,10 @@ class FileHttpServer(
                 vcClearProgress();
                 vcSetProgress('Downloading…',0,null);
                 try{
+                  if(!window.showSaveFilePicker){
+                    alert('Use Google Chrome to download.');
+                    return false;
+                  }
                   var res=await fetch(url,{credentials:'include'});
                   if(!res.ok) throw new Error('HTTP '+res.status);
                   var plainHdr=res.headers.get('X-RubyCam-Plain-Filename');
@@ -2710,23 +2200,8 @@ class FileHttpServer(
                   var lenHdr=res.headers.get('X-RubyCam-Plain-Length');
                   var plainTotal=lenHdr?parseInt(lenHdr,10):null;
                   var saved;
-                  if(window.showSaveFilePicker&&res.body){
+                  if(res.body){
                     saved=await saveStreamToDisk(name,res.body,plainTotal);
-                  }else if(res.body){
-                    var parts=[];
-                    var reader=res.body.getReader();
-                    var received=0;
-                    while(true){
-                      var part=await reader.read();
-                      if(part.done) break;
-                      if(part.value&&part.value.length){
-                        parts.push(part.value);
-                        received+=part.value.length;
-                        vcSetProgress('Saving…',received,plainTotal);
-                      }
-                    }
-                    triggerBrowserDownload(new Blob(parts,{type:'application/zip'}),name);
-                    saved=received;
                   }else{
                     throw new Error('Empty response body');
                   }
@@ -2741,8 +2216,7 @@ class FileHttpServer(
                   console.error('vcDownloadAll',e);
                   vcClearProgress();
                   vcStatus('');
-                  var msg=(e&&e.message)?e.message:String(e);
-                  alert('Download failed: '+msg+'\n\nIf interrupted, click Download all again to restart.');
+                  alert('Download failed: '+(e&&e.message?e.message:String(e))+'\n\nIf interrupted, click Download all again to restart.');
                 }
                 return false;
               };
@@ -2800,6 +2274,9 @@ class FileHttpServer(
                   if(opened&&opened.kind==='complete'){
                     markFileRowOnDisk(row);
                     vcStatus('Already on disk: '+(opened.finalFilename||name));
+                  }else if(opened&&opened.kind==='partial'){
+                    vcMarkResumeNeeded(name);
+                    vcStatus('Incomplete file on disk — click Download to resume.');
                   }else if(opened===null){
                     vcStatus('File not recognized — name and size must match the list.');
                   }else{
@@ -2815,14 +2292,10 @@ class FileHttpServer(
                 var gen=++vcRefreshGen;
                 var top=document.getElementById('vc-resume-top');
                 var any=false;
-                var ctx=null;
-                if(vcE2eMode()||vcAgentDiskMode()){
-                  var testDir=await getOpfsDownloadsDir();
-                  if(testDir) ctx={mode:'dir',dirHandle:testDir};
-                }else{
-                  var dirHandle=await getDownloadsDirIfGranted();
-                  if(dirHandle) ctx={mode:'dir',dirHandle:dirHandle};
-                  else if(preferSavePickerMode()||window.showSaveFilePicker) ctx={mode:'file',dirHandle:null};
+                var ctx=await resolveDiskContext();
+                if(!ctx){
+                  if(top) top.style.display='none';
+                  return;
                 }
                 var links=document.querySelectorAll('li.file-row a.file.vc-dl[href^="/file/"]');
                 for(let il=0;il<links.length;il++){
@@ -2834,102 +2307,65 @@ class FileHttpServer(
                   let fileTotal=parseInt(el.getAttribute('data-plain-length')||'0',10)||null;
                   row.querySelectorAll('.vc-resume-banner').forEach(function(b){b.remove();});
                   row.classList.remove('vc-has-partial','vc-on-disk');
-                  if(!ctx) continue;
                   var disk=await probeDiskState(ctx,label,fileTotal);
                   if(gen!==vcRefreshGen) return;
-                  if(disk.kind==='none'){
-                    vcUnpinOnDisk(label);
-                  }
+                  if(disk.kind==='none') vcUnpinOnDisk(label);
                   if(disk.kind==='complete'){
                     vcUnpinOnDisk(label);
                     row.classList.add('vc-on-disk');
                     continue;
                   }
-                  if(disk.kind==='wrong_final'){
-                    vcUnpinOnDisk(label);
-                  }
-                  let hasActivePartial=disk.kind==='partial'||disk.kind==='partial_complete';
-                  let hasStale=disk.kind==='stale_partial';
-                  if(hasActivePartial||hasStale){
-                    vcUnpinOnDisk(label);
-                  }
-                  if(vcPinnedOnDiskActive(label,fileTotal)&&disk.kind!=='wrong_final'&&disk.kind!=='none'&&!hasActivePartial&&!hasStale){
+                  if(disk.kind==='wrong_final') vcUnpinOnDisk(label);
+                  if(disk.kind==='partial'||disk.kind==='stale') vcUnpinOnDisk(label);
+                  if(vcPinnedOnDiskActive(label,fileTotal)&&disk.kind!=='wrong_final'&&disk.kind!=='none'&&disk.kind!=='partial'&&disk.kind!=='stale'){
                     row.classList.add('vc-on-disk');
                     continue;
                   }
-                  if(disk.kind!=='partial'&&disk.kind!=='partial_complete'){
-                    if(ctx.mode==='file'&&vcResumeNeeded(label)&&
-                        (disk.kind==='none'||disk.kind==='stale_partial')){
-                      any=true;
-                      row.classList.add('vc-has-partial');
-                      let hintBanner=document.createElement('div');
-                      hintBanner.className='vc-resume-banner';
-                      hintBanner.appendChild(document.createTextNode(
-                        'Partial may exist in Downloads — click Resume and select the .vcpartial file'));
-                      let hintBtn=document.createElement('button');
-                      hintBtn.type='button';
-                      hintBtn.className='vc-resume-btn';
-                      hintBtn.textContent='Resume';
-                      hintBtn.setAttribute('aria-label','Resume download of '+label);
-                      hintBtn.addEventListener('click',function(ev){
-                        window.vcResumeDownload(ev,hintBtn);
-                      });
-                      hintBanner.appendChild(hintBtn);
-                      row.insertBefore(hintBanner,row.firstChild);
-                    }else if(ctx.mode==='file'&&disk.kind==='none'&&fileTotal){
-                      let locateBanner=document.createElement('div');
-                      locateBanner.className='vc-resume-banner vc-locate-banner';
-                      locateBanner.appendChild(document.createTextNode(
-                        'Have '+label+' saved on this PC? '));
-                      let locateBtn=document.createElement('button');
-                      locateBtn.type='button';
-                      locateBtn.className='vc-resume-btn';
-                      locateBtn.textContent='Locate on disk';
-                      locateBtn.setAttribute('aria-label','Locate '+label+' on disk');
-                      locateBtn.addEventListener('click',function(ev){
-                        window.vcLocateOnDisk(ev,locateBtn);
-                      });
-                      locateBanner.appendChild(locateBtn);
-                      row.insertBefore(locateBanner,row.firstChild);
-                    }
-                    continue;
-                  }
-                  if(disk.kind==='partial_complete'){
+                  if(disk.kind==='partial'){
                     any=true;
                     row.classList.add('vc-has-partial');
-                    let finBanner=document.createElement('div');
-                    finBanner.className='vc-resume-banner';
-                    finBanner.appendChild(document.createTextNode(
-                      'Partial complete ('+fmtBytes(disk.size)+') — click Finish to save as .mp4'));
-                    let finBtn=document.createElement('button');
-                    finBtn.type='button';
-                    finBtn.className='vc-resume-btn';
-                    finBtn.textContent='Finish';
-                    finBtn.setAttribute('aria-label','Finish download of '+label);
-                    finBtn.addEventListener('click',function(ev){
-                      window.vcResumeDownload(ev,finBtn);
-                    });
-                    finBanner.appendChild(finBtn);
-                    row.insertBefore(finBanner,row.firstChild);
+                    let banner=document.createElement('div');
+                    banner.className='vc-resume-banner';
+                    banner.appendChild(document.createTextNode('Incomplete on disk: '+fmtBytes(disk.size)+
+                      (fileTotal?' / '+fmtBytes(fileTotal):'')+' — click Resume'));
+                    let btn=document.createElement('button');
+                    btn.type='button';
+                    btn.className='vc-resume-btn';
+                    btn.textContent='Resume';
+                    btn.setAttribute('aria-label','Resume download of '+label);
+                    btn.addEventListener('click',function(ev){window.vcResumeDownload(ev,btn);});
+                    banner.appendChild(btn);
+                    row.insertBefore(banner,row.firstChild);
                     continue;
                   }
-                  if(fileTotal&&disk.size>=fileTotal) continue;
-                  any=true;
-                  row.classList.add('vc-has-partial');
-                  let banner=document.createElement('div');
-                  banner.className='vc-resume-banner';
-                  banner.appendChild(document.createTextNode('Partial on disk: '+fmtBytes(disk.size)+
-                    (fileTotal?' / '+fmtBytes(fileTotal):'')+' — click Resume to continue'));
-                  let btn=document.createElement('button');
-                  btn.type='button';
-                  btn.className='vc-resume-btn';
-                  btn.textContent='Resume';
-                  btn.setAttribute('aria-label','Resume download of '+label);
-                  btn.addEventListener('click',function(ev){
-                    window.vcResumeDownload(ev,btn);
-                  });
-                  banner.appendChild(btn);
-                  row.insertBefore(banner,row.firstChild);
+                  if((disk.kind==='stale'||vcResumeNeeded(label))&&ctx.mode==='file'){
+                    any=true;
+                    row.classList.add('vc-has-partial');
+                    let hintBanner=document.createElement('div');
+                    hintBanner.className='vc-resume-banner';
+                    hintBanner.appendChild(document.createTextNode(
+                      'Download may exist in Downloads — click Resume and select '+label));
+                    let hintBtn=document.createElement('button');
+                    hintBtn.type='button';
+                    hintBtn.className='vc-resume-btn';
+                    hintBtn.textContent='Resume';
+                    hintBtn.setAttribute('aria-label','Resume download of '+label);
+                    hintBtn.addEventListener('click',function(ev){window.vcResumeDownload(ev,hintBtn);});
+                    hintBanner.appendChild(hintBtn);
+                    row.insertBefore(hintBanner,row.firstChild);
+                  }else if(ctx.mode==='file'&&disk.kind==='none'&&fileTotal){
+                    let locateBanner=document.createElement('div');
+                    locateBanner.className='vc-resume-banner vc-locate-banner';
+                    locateBanner.appendChild(document.createTextNode('Have '+label+' saved on this PC? '));
+                    let locateBtn=document.createElement('button');
+                    locateBtn.type='button';
+                    locateBtn.className='vc-resume-btn';
+                    locateBtn.textContent='Locate on disk';
+                    locateBtn.setAttribute('aria-label','Locate '+label+' on disk');
+                    locateBtn.addEventListener('click',function(ev){window.vcLocateOnDisk(ev,locateBtn);});
+                    locateBanner.appendChild(locateBtn);
+                    row.insertBefore(locateBanner,row.firstChild);
+                  }
                 }
                 if(gen===vcRefreshGen&&top) top.style.display=any?'block':'none';
               }
@@ -2940,6 +2376,7 @@ class FileHttpServer(
               }
             })();
             </script>
+
         """.trimIndent()
 
     }
