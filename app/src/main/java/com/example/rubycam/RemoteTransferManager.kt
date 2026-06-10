@@ -1943,32 +1943,57 @@ class FileHttpServer(
                 }catch(re){}
                 return partialRemoved;
               }
-              async function overwriteFinalFromPartial(partialHandle,finalFilename,destHandle){
-                var srcFile=await partialHandle.getFile();
-                await copyFileToHandle(srcFile,destHandle);
-                await promoteFinalHandle(finalFilename,destHandle);
-                vcWriteFinalCache(finalFilename,srcFile.size);
-                var partialRemoved=await removePartialHandle(partialHandle);
-                return {name:finalFilename,partialRemoved:partialRemoved};
+              async function verifyFinalFileHandle(handle,expectedSize){
+                if(!handle) return {ok:false,reason:'missing'};
+                var verified=await tryVerifyPartialHandle(handle);
+                if(!verified.ok) return {ok:false,reason:verified.reason||'verify_failed'};
+                if(expectedSize&&verified.size!==expectedSize){
+                  return {ok:false,reason:'size_mismatch',size:verified.size};
+                }
+                return {ok:true,size:verified.size,handle:verified.handle||handle};
               }
-              async function finalizeViaSiblingCopy(partialHandle,finalFilename){
+              async function verifyFinalInDir(dirHandle,finalFilename,expectedSize){
+                if(!dirHandle||!finalFilename) return {ok:false,reason:'missing'};
+                var got=await tryGetFileInDir(dirHandle,finalFilename);
+                if(!got) return {ok:false,reason:'not_found'};
+                if(expectedSize&&got.size!==expectedSize){
+                  return {ok:false,reason:'size_mismatch',size:got.size};
+                }
+                return {ok:true,size:got.size,handle:got.handle};
+              }
+              async function overwriteFinalFromPartial(partialHandle,finalFilename,destHandle,expectedSize){
+                var srcFile=await partialHandle.getFile();
+                var wantSize=expectedSize||srcFile.size;
+                await copyFileToHandle(srcFile,destHandle);
+                var verified=await verifyFinalFileHandle(destHandle,wantSize);
+                if(!verified.ok){
+                  throw vcErr('finalize_failed','Copy to final file failed (partial kept on disk).');
+                }
+                await promoteFinalHandle(finalFilename,destHandle);
+                var partialRemoved=await removePartialHandle(partialHandle);
+                return {name:finalFilename,partialRemoved:partialRemoved,verified:true,finalSize:verified.size};
+              }
+              async function finalizeViaSiblingCopy(partialHandle,finalFilename,expectedSize){
                 if(typeof partialHandle.getParent!=='function') return null;
                 try{
                   var parent=await partialHandle.getParent();
                   if(!parent||typeof parent.getFileHandle!=='function') return null;
                   var dest=await parent.getFileHandle(finalFilename,{create:true});
                   var srcFile=await partialHandle.getFile();
+                  var wantSize=expectedSize||srcFile.size;
                   await copyFileToHandle(srcFile,dest);
+                  var verified=await verifyFinalFileHandle(dest,wantSize);
+                  if(!verified.ok) return null;
                   await promoteFinalHandle(finalFilename,dest);
-                  vcWriteFinalCache(finalFilename,srcFile.size);
                   var partialRemoved=await removePartialHandle(partialHandle);
-                  return {name:finalFilename,partialRemoved:partialRemoved};
+                  return {name:finalFilename,partialRemoved:partialRemoved,verified:true,finalSize:verified.size};
                 }catch(e){
                   console.warn('sibling copy finalize failed',e);
                   return null;
                 }
               }
-              async function finalizePartialHandleFileMode(partialHandle,finalFilename){
+              async function finalizePartialHandleFileMode(partialHandle,finalFilename,expectedSize){
+                expectedSize=expectedSize||0;
                 var finalHandle=await getStoredFileHandle(META_FILE_FINAL_PENDING_PREFIX+finalFilename);
                 if(!finalHandle){
                   finalHandle=await getStoredFileHandle(META_FILE_FINAL_PREFIX+finalFilename);
@@ -1977,8 +2002,9 @@ class FileHttpServer(
                   var finalVerified=await tryVerifyPartialHandle(finalHandle);
                   if(finalVerified.ok){
                     try{
-                      return await overwriteFinalFromPartial(partialHandle,finalFilename,finalHandle);
+                      return await overwriteFinalFromPartial(partialHandle,finalFilename,finalHandle,expectedSize);
                     }catch(copyErr){
+                      if(copyErr&&copyErr.vcCode==='finalize_failed') throw copyErr;
                       console.warn('finalize copy to stored final failed',copyErr);
                     }
                   }else if(finalVerified.reason==='not_found'){
@@ -1986,7 +2012,7 @@ class FileHttpServer(
                     await idbDel(META_FILE_FINAL_PREFIX+finalFilename);
                   }
                 }
-                var sibling=await finalizeViaSiblingCopy(partialHandle,finalFilename);
+                var sibling=await finalizeViaSiblingCopy(partialHandle,finalFilename,expectedSize);
                 if(sibling){
                   await clearFinalPending(finalFilename);
                   return sibling;
@@ -1994,19 +2020,18 @@ class FileHttpServer(
                 if(typeof partialHandle.move==='function'){
                   try{
                     await partialHandle.move(finalFilename);
+                    var moved=await partialHandle.getFile();
+                    if(expectedSize&&moved.size!==expectedSize){
+                      throw vcErr('finalize_failed','Final file size mismatch after rename.');
+                    }
                     await promoteFinalHandle(finalFilename,partialHandle);
-                    vcWriteFinalCache(finalFilename,(await partialHandle.getFile()).size);
-                    return {name:finalFilename,partialRemoved:true};
+                    return {name:finalFilename,partialRemoved:true,verified:true,finalSize:moved.size};
                   }catch(moveErr){
+                    if(moveErr&&moveErr.vcCode==='finalize_failed') throw moveErr;
                     console.warn('handle.move failed in file mode',moveErr);
                   }
                 }
-                var srcFile=await partialHandle.getFile();
-                triggerBrowserDownload(srcFile,finalFilename);
-                var anchorPartialRemoved=await removePartialHandle(partialHandle);
-                await clearFinalPending(finalFilename);
-                vcWriteFinalCache(finalFilename,srcFile.size);
-                return {name:finalFilename,partialRemoved:anchorPartialRemoved,usedAnchorFallback:true};
+                throw vcErr('finalize_failed','Could not save final file. Your .vcpartial is unchanged — click Finish again.');
               }
               async function probeDiskState(ctx,finalFilename,expectedTotal){
                 if(ctx&&ctx.mode==='dir'&&ctx.dirHandle){
@@ -2244,15 +2269,21 @@ class FileHttpServer(
                 if(!await verifyHandlePermission(dirHandle)) throw new Error('Downloads folder permission denied.');
                 return dirHandle.getFileHandle(tempName,{create:true});
               }
-              async function finalizePartialHandle(dirHandle,handle,finalFilename,tempFilename,ctx){
+              async function finalizePartialHandle(dirHandle,handle,finalFilename,tempName,ctx,expectedSize){
+                expectedSize=expectedSize||0;
                 if(ctx&&ctx.mode==='file'){
-                  return finalizePartialHandleFileMode(handle,finalFilename);
+                  return finalizePartialHandleFileMode(handle,finalFilename,expectedSize);
                 }
                 if(typeof handle.move==='function'){
                   try{
                     await handle.move(finalFilename);
-                    return {name:finalFilename,partialRemoved:true};
+                    var movedOk=await verifyFinalInDir(dirHandle,finalFilename,expectedSize);
+                    if(!movedOk.ok){
+                      throw vcErr('finalize_failed','Final file missing or wrong size after rename.');
+                    }
+                    return {name:finalFilename,partialRemoved:true,verified:true,finalSize:movedOk.size};
                   }catch(moveErr){
+                    if(moveErr&&moveErr.vcCode==='finalize_failed') throw moveErr;
                     console.warn('handle.move failed, falling back to copy',moveErr);
                   }
                 }
@@ -2260,17 +2291,10 @@ class FileHttpServer(
                   try{
                     var dest=await dirHandle.getFileHandle(finalFilename,{create:true});
                     var srcFile=await handle.getFile();
-                    var writable=await dest.createWritable();
-                    try{
-                      var stream=srcFile.stream();
-                      var reader=stream.getReader();
-                      while(true){
-                        var part=await reader.read();
-                        if(part.done) break;
-                        if(part.value&&part.value.length) await writable.write(part.value);
-                      }
-                    }finally{
-                      await writable.close();
+                    await copyFileToHandle(srcFile,dest);
+                    var copiedOk=await verifyFinalInDir(dirHandle,finalFilename,expectedSize||srcFile.size);
+                    if(!copiedOk.ok){
+                      throw vcErr('finalize_failed','Copy to final file failed (partial kept on disk).');
                     }
                     var dirPartialRemoved=false;
                     try{
@@ -2279,20 +2303,13 @@ class FileHttpServer(
                         dirPartialRemoved=true;
                       }
                     }catch(re){}
-                    return {name:finalFilename,partialRemoved:dirPartialRemoved};
+                    return {name:finalFilename,partialRemoved:dirPartialRemoved,verified:true,finalSize:copiedOk.size};
                   }catch(e){
+                    if(e&&e.vcCode==='finalize_failed') throw e;
                     console.warn('dir finalize copy failed',e);
                   }
                 }
-                var srcFile=await handle.getFile();
-                if(!window.showSaveFilePicker){
-                  triggerBrowserDownload(srcFile,finalFilename);
-                  var opfsPartialRemoved=await removePartialHandle(handle);
-                  return {name:finalFilename,partialRemoved:opfsPartialRemoved};
-                }
-                triggerBrowserDownload(srcFile,finalFilename);
-                var filePartialRemoved=await removePartialHandle(handle);
-                return {name:finalFilename,partialRemoved:filePartialRemoved,usedAnchorFallback:true};
+                throw vcErr('finalize_failed','Could not save final file. Your .vcpartial is unchanged — click Finish again.');
               }
               async function vcDownloadLoop(url,handle,bytesWritten,total,fileEtag,ctx,dirHandle,tempName,finalFilename){
                 while(total==null||bytesWritten<total){
@@ -2398,7 +2415,10 @@ class FileHttpServer(
                 }
                 if(!skipFinalize){
                 if(ctx.mode==='file'&&diskPartial&&diskPartial.kind==='partial_complete'){
-                  await ensureFinalSaveHandle(finalFilename,handle);
+                  var finalPick=await ensureFinalSaveHandle(finalFilename,handle);
+                  if(!finalPick){
+                    throw vcErr('finalize_failed','Choose where to save the final file, or click Finish again later.');
+                  }
                 }
                 if(bytesWritten>0){
                   await storeFileHandle(META_FILE_PARTIAL_PREFIX+tempName,handle);
@@ -2434,12 +2454,14 @@ class FileHttpServer(
                 }
                 var finResult;
                 if(skipFinalize){
-                  finResult={name:finalFilename,partialRemoved:true};
+                  finResult={name:finalFilename,partialRemoved:true,verified:true};
                   vcWriteFinalCache(finalFilename,total||bytesWritten);
                 }else{
-                finResult=await finalizePartialHandle(dirHandle,handle,finalFilename,tempName,ctx);
-                if(!finResult||!finResult.name) return null;
-                vcWriteFinalCache(finalFilename,total||bytesWritten);
+                finResult=await finalizePartialHandle(dirHandle,handle,finalFilename,tempName,ctx,total||bytesWritten);
+                if(!finResult||!finResult.name||!finResult.verified){
+                  throw vcErr('finalize_failed','Could not save final file. Your .vcpartial is unchanged — click Finish again.');
+                }
+                vcWriteFinalCache(finalFilename,finResult.finalSize||total||bytesWritten);
                 }
                 if(!finResult||!finResult.name) return null;
                 var savedName=finResult.name;
@@ -2453,15 +2475,17 @@ class FileHttpServer(
                     await fetch('http://127.0.0.1:9876/mirror?'+new URLSearchParams({name:savedName}),{
                       method:'POST',body:doneFile
                     });
-                    await fetch('http://127.0.0.1:9876/delete?'+new URLSearchParams({name:tempName}),{method:'POST'});
+                    if(finResult.partialRemoved){
+                      await fetch('http://127.0.0.1:9876/delete?'+new URLSearchParams({name:tempName}),{method:'POST'});
+                    }
                   }catch(agentFinErr){console.warn('agent disk finalize mirror failed',agentFinErr);}
                 }
                 await notifyFileComplete(url);
-                if(ctx.mode==='file'&&(!finResult.partialRemoved||finResult.usedAnchorFallback)){
+                if(!finResult.partialRemoved){
                   return {
                     bytes:bytesWritten,
-                    warnPartial:!finResult.partialRemoved,
-                    warnAnchor:!!finResult.usedAnchorFallback
+                    warnPartial:true,
+                    warnAnchor:false
                   };
                 }
                 return bytesWritten;
@@ -2624,9 +2648,6 @@ class FileHttpServer(
                   if(typeof saved==='object'&&saved.warnPartial){
                     statusMsg+=' If a leftover .vcpartial remains in Downloads, delete it manually.';
                   }
-                  if(typeof saved==='object'&&saved.warnAnchor){
-                    statusMsg+=' Final file saved via browser download (check your Downloads folder).';
-                  }
                   vcStatus(statusMsg);
                   if(total) vcPinOnDisk(name,total);
                   vcRefreshPartialUi();
@@ -2648,6 +2669,12 @@ class FileHttpServer(
                     vcStatus('Partial file not found — click Download and select the .vcpartial file.');
                     vcRefreshPartialUi();
                     alert('Partial file not found on disk. Click Download again and select the .vcpartial file in Downloads.');
+                  }else if(e&&e.vcCode==='finalize_failed'){
+                    vcMarkResumeNeeded(name);
+                    vcClearProgress();
+                    vcStatus('Click Finish to save from your .vcpartial file.');
+                    vcRefreshPartialUi();
+                    alert(msg);
                   }else if(e&&(e.vcCode==='network'||vcIsNetworkError(e))){
                     vcMarkResumeNeeded(name);
                     vcClearProgress();
