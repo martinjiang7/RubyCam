@@ -1,5 +1,5 @@
 RubyCam — Project Summary
-Last updated: 2026-06-01 (version 7.3.0, versionCode 83)
+Last updated: 2026-05-28 (version 7.4.1, versionCode 92)
 
 ================================================================================
 What you wanted
@@ -9,7 +9,7 @@ with no internet connection required, that saves photos and videos to the same
 gallery folder as the built-in camera (DCIM/RubyCam).
 
 ================================================================================
-What the app does today (v7.3.0)
+What the app does today (v7.4.1)
 ================================================================================
 
 1. Hands-free voice control (offline, Mandarin)
@@ -72,12 +72,15 @@ What the app does today (v7.3.0)
      failures and camera lifecycle races
    - Settings toggle: “Auto record when a person is in view” (default ON);
      stored in SharedPreferences (PREF_AUTO_PERSON_RECORD)
+   - **Auto-record hold times (Settings):** start hold and stop hold in seconds
+     (1–120, defaults 2 s start / 5 s stop); saved in SharedPreferences and
+     passed to PersonWatchdog via lambdas; status line shows current start hold
    - **Sensitivity preset (Settings):** High / Medium / Low — adjusts ML Kit
-     landmark confidence and count thresholds only; auto-record timing stays
-     2 s start / 5 s stop (PersonDetectionSensitivity.kt, default High)
-   - Rules: person visible continuously for 2 s → auto-start video (same
+     landmark confidence and count thresholds only (PersonDetectionSensitivity.kt,
+     default High)
+   - Rules: person visible continuously for start hold → auto-start video (same
      voice_start_video clip + capture flow as manual start); while recording,
-     no person for 5 s → auto-stop (person-auto sessions only)
+     no person for stop hold → auto-stop (person-auto sessions only)
    - PERSON_AUTO recordings also get a 10 min max-duration safety cap
      (PERSON_AUTO_CAMERA2_MAX_DURATION_MS) if preview sampling stalls
    - Status shows person count via StatusRotator when idle and auto-person enabled
@@ -108,11 +111,11 @@ What the app does today (v7.3.0)
    - MediaRecorder `setCaptureRate` for sparse frames; normal playback FPS
    - Video-only: no audio in saved clips (mic still active for voice 「停止录像」)
    - With audio: AAC sidecar muxed into final MP4 like normal recording
-   - Compatible with auto person-record (2 s start / 5 s stop; 10 min safety cap)
+   - Compatible with auto person-record (configurable start/stop hold; 10 min safety cap)
 
 10. Custom top bar
-   - Left: Settings (scrollable dialog: remote status, auto person, sensitivity,
-     audio feedback, voice commands, timelapse, capture resolution)
+   - Left: Settings (scrollable dialog: remote status, auto person, start/stop hold
+     times, sensitivity, audio feedback, voice commands, timelapse, capture resolution)
    - Center: app title
    - Right: preview aspect (16:9 / 4:3) + camera switch + remote transfer
    - Bar is green when idle, red while recording
@@ -151,6 +154,19 @@ What the app does today (v7.3.0)
 ================================================================================
 Version history (high level)
 ================================================================================
+v7.4.1 (2026-05-28): versionCode 92 — **configurable person auto-record hold times:**
+  - Settings: start hold (seconds before auto-record) and stop hold (seconds after
+    everyone leaves); defaults 2 s / 5 s, range 1–120 s; status line reflects start hold
+
+v7.4.0 (2026-05-28): versionCode 91 — **Chrome-only LAN downloads to final filename:**
+  - Browser writes directly to `.mp4` via Save/Open pickers; no `.vcpartial` finalize step
+
+v7.3.7 (2026-05-28): versionCode 90 — **safe finalize for large LAN downloads:**
+  - Verify before deleting partial; removed destructive anchor fallback
+
+v7.3.6 (2026-05-28): versionCode 89 — **auto-person + timelapse + scrollable settings:**
+  - Both timelapse modes work with auto person-record; Wi-Fi dialog scrollable
+
 v7.3.5 (2026-06-08): versionCode 88 — **private CA for LAN HTTPS:**
   - Per-install root CA; server leaf signed for rubycam-xxxx.local; GET /ca.crt for PC trust install
 

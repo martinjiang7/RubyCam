@@ -9,8 +9,8 @@ import android.os.SystemClock
  *   → [onAutoStopRecording] (manual recordings are not auto-stopped)
  */
 class PersonWatchdog(
-    private val personHoldMs: Long = PERSON_HOLD_MS,
-    private val noPersonHoldMs: Long = NO_PERSON_HOLD_MS,
+    private val personHoldMs: () -> Long = { DEFAULT_PERSON_HOLD_MS },
+    private val noPersonHoldMs: () -> Long = { DEFAULT_NO_PERSON_HOLD_MS },
     private val isEnabled: () -> Boolean,
     private val isRecording: () -> Boolean,
     private val isAutoStartedRecording: () -> Boolean,
@@ -42,7 +42,7 @@ class PersonWatchdog(
                 }
                 val held = now - (personPresentSince ?: now)
                 onPresenceHint(count, false)
-                if (held >= personHoldMs && canStartRecording() && !autoStartTriggered) {
+                if (held >= personHoldMs() && canStartRecording() && !autoStartTriggered) {
                     autoStartTriggered = true
                     personPresentSince = null
                     onAutoStartRecording()
@@ -59,7 +59,7 @@ class PersonWatchdog(
                 }
                 val empty = now - (noPersonSince ?: now)
                 onPresenceHint(0, true)
-                if (empty >= noPersonHoldMs && isAutoStartedRecording()) {
+                if (empty >= noPersonHoldMs() && isAutoStartedRecording()) {
                     noPersonSince = null
                     onAutoStopRecording()
                 }
@@ -78,7 +78,7 @@ class PersonWatchdog(
     }
 
     companion object {
-        const val PERSON_HOLD_MS = 2_000L
-        const val NO_PERSON_HOLD_MS = 5_000L
+        const val DEFAULT_PERSON_HOLD_MS = 2_000L
+        const val DEFAULT_NO_PERSON_HOLD_MS = 5_000L
     }
 }

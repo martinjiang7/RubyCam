@@ -2,7 +2,7 @@ package com.example.rubycam
 
 /**
  * Presets for ML Kit pose "person present" thresholds.
- * Auto-record hold times (2 s start / 5 s stop) are unchanged — see [PersonWatchdog].
+ * Auto-record hold times are configured in Settings — see [PersonWatchdog].
  */
 enum class PersonDetectionSensitivity(
     val prefValue: String,

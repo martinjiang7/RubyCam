@@ -280,6 +280,45 @@ class MainActivity : AppCompatActivity() {
                 .apply()
         }
 
+    private var personAutoStartHoldSec: Float
+        get() =
+            prefs().getFloat(PREF_PERSON_AUTO_START_HOLD_SEC, DEFAULT_PERSON_AUTO_START_HOLD_SEC)
+                .coerceIn(MIN_PERSON_AUTO_HOLD_SEC, MAX_PERSON_AUTO_HOLD_SEC)
+        set(value) {
+            prefs().edit()
+                .putFloat(
+                    PREF_PERSON_AUTO_START_HOLD_SEC,
+                    value.coerceIn(MIN_PERSON_AUTO_HOLD_SEC, MAX_PERSON_AUTO_HOLD_SEC),
+                )
+                .apply()
+            personWatchdog?.resetTimers()
+        }
+
+    private var personAutoStopHoldSec: Float
+        get() =
+            prefs().getFloat(PREF_PERSON_AUTO_STOP_HOLD_SEC, DEFAULT_PERSON_AUTO_STOP_HOLD_SEC)
+                .coerceIn(MIN_PERSON_AUTO_HOLD_SEC, MAX_PERSON_AUTO_HOLD_SEC)
+        set(value) {
+            prefs().edit()
+                .putFloat(
+                    PREF_PERSON_AUTO_STOP_HOLD_SEC,
+                    value.coerceIn(MIN_PERSON_AUTO_HOLD_SEC, MAX_PERSON_AUTO_HOLD_SEC),
+                )
+                .apply()
+            personWatchdog?.resetTimers()
+        }
+
+    private fun personAutoStartHoldMs(): Long = (personAutoStartHoldSec * 1000f).toLong()
+
+    private fun personAutoStopHoldMs(): Long = (personAutoStopHoldSec * 1000f).toLong()
+
+    private fun formatPersonHoldSec(sec: Float): String =
+        if (sec % 1f == 0f) {
+            sec.toInt().toString()
+        } else {
+            sec.toString()
+        }
+
     /** Saved STREAM_MUSIC volume to restore after feedback finishes. */
     private var savedMusicVolume: Int? = null
     /** Number of in-flight feedback plays. STREAM_MUSIC is restored when this reaches 0. */
@@ -337,6 +376,8 @@ class MainActivity : AppCompatActivity() {
         previewFramePersonAnalyzer = createPreviewFramePersonAnalyzer(personDetector!!)
         personWatchdog =
             PersonWatchdog(
+                personHoldMs = { personAutoStartHoldMs() },
+                noPersonHoldMs = { personAutoStopHoldMs() },
                 isEnabled = { autoPersonRecordEnabled },
                 isRecording = { isVideoRecording() || videoCaptureInProgress },
                 isAutoStartedRecording = {
@@ -403,7 +444,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun personPresenceMessage(count: Int): String =
         if (count > 0) {
-            getString(R.string.status_person_watching, count)
+            getString(
+                R.string.status_person_watching,
+                count,
+                formatPersonHoldSec(personAutoStartHoldSec),
+            )
         } else {
             getString(R.string.status_person_watching_none)
         }
@@ -2368,6 +2413,26 @@ class MainActivity : AppCompatActivity() {
             }
         ll.addView(autoPersonRow)
         addLine(getString(R.string.settings_auto_person_hint))
+        addLine(getString(R.string.settings_person_auto_start_hold))
+        val personStartHoldInput =
+            EditText(this).apply {
+                setText(formatPersonHoldSec(personAutoStartHoldSec))
+                inputType =
+                    android.text.InputType.TYPE_CLASS_NUMBER or
+                        android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+                hint = getString(R.string.settings_person_auto_start_hold_hint)
+            }
+        ll.addView(personStartHoldInput)
+        addLine(getString(R.string.settings_person_auto_stop_hold))
+        val personStopHoldInput =
+            EditText(this).apply {
+                setText(formatPersonHoldSec(personAutoStopHoldSec))
+                inputType =
+                    android.text.InputType.TYPE_CLASS_NUMBER or
+                        android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+                hint = getString(R.string.settings_person_auto_stop_hold_hint)
+            }
+        ll.addView(personStopHoldInput)
 
         addLine(getString(R.string.settings_person_sensitivity), big = true)
         val sensitivityGroup =
@@ -2537,6 +2602,8 @@ class MainActivity : AppCompatActivity() {
             }
 
         val savedIntervalSec = timelapseIntervalSec
+        val savedPersonStartHoldSec = personAutoStartHoldSec
+        val savedPersonStopHoldSec = personAutoStopHoldSec
         screenIdleDimmer.setBlocked(true)
         settingsDialog =
             AlertDialog.Builder(this)
@@ -2576,6 +2643,36 @@ class MainActivity : AppCompatActivity() {
                         )
                     } else {
                         timelapseIntervalSec = parsed
+                    }
+                    val startRaw = personStartHoldInput.text.toString().trim()
+                    val startParsed = startRaw.toFloatOrNull()
+                    if (startParsed == null ||
+                        startParsed < MIN_PERSON_AUTO_HOLD_SEC ||
+                        startParsed > MAX_PERSON_AUTO_HOLD_SEC
+                    ) {
+                        Toast.makeText(
+                            this,
+                            getString(R.string.settings_person_auto_start_hold_invalid),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        personStartHoldInput.setText(formatPersonHoldSec(savedPersonStartHoldSec))
+                    } else {
+                        personAutoStartHoldSec = startParsed
+                    }
+                    val stopRaw = personStopHoldInput.text.toString().trim()
+                    val stopParsed = stopRaw.toFloatOrNull()
+                    if (stopParsed == null ||
+                        stopParsed < MIN_PERSON_AUTO_HOLD_SEC ||
+                        stopParsed > MAX_PERSON_AUTO_HOLD_SEC
+                    ) {
+                        Toast.makeText(
+                            this,
+                            getString(R.string.settings_person_auto_stop_hold_invalid),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        personStopHoldInput.setText(formatPersonHoldSec(savedPersonStopHoldSec))
+                    } else {
+                        personAutoStopHoldSec = stopParsed
                     }
                 }
                 .setOnDismissListener {
@@ -2673,9 +2770,15 @@ class MainActivity : AppCompatActivity() {
         private const val PREF_TIMELAPSE_ENABLED = "timelapse_enabled"
         private const val PREF_TIMELAPSE_WITH_AUDIO = "timelapse_with_audio"
         private const val PREF_TIMELAPSE_INTERVAL_SEC = "timelapse_interval_sec"
+        private const val PREF_PERSON_AUTO_START_HOLD_SEC = "person_auto_start_hold_sec"
+        private const val PREF_PERSON_AUTO_STOP_HOLD_SEC = "person_auto_stop_hold_sec"
         private const val DEFAULT_TIMELAPSE_INTERVAL_SEC = 5f
+        private const val DEFAULT_PERSON_AUTO_START_HOLD_SEC = 2f
+        private const val DEFAULT_PERSON_AUTO_STOP_HOLD_SEC = 5f
         private const val MIN_TIMELAPSE_INTERVAL_SEC = 1f
         private const val MAX_TIMELAPSE_INTERVAL_SEC = 3600f
+        private const val MIN_PERSON_AUTO_HOLD_SEC = 1f
+        private const val MAX_PERSON_AUTO_HOLD_SEC = 120f
         private const val LISTENING_STATUS_RESUME_MS = 900L
 
         /** Person analyzer interval while idle / during record (TextureView sampling). */
