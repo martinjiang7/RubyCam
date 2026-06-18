@@ -319,6 +319,154 @@ class MainActivity : AppCompatActivity() {
             sec.toString()
         }
 
+    private fun addPersonAutoHoldInlineRow(
+        container: android.widget.LinearLayout,
+        startSec: Float,
+        stopSec: Float,
+    ): Pair<EditText, EditText> {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        fun segment(text: String): TextView =
+            TextView(this).apply {
+                this.text = text
+                textSize = 14f
+                includeFontPadding = false
+            }
+
+        fun holdInput(initial: Float): EditText =
+            EditText(this).apply {
+                setText(formatPersonHoldSec(initial))
+                inputType =
+                    android.text.InputType.TYPE_CLASS_NUMBER or
+                        android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+                setBackgroundResource(R.drawable.bg_settings_inline_number)
+                gravity = android.view.Gravity.CENTER
+                setPadding(dp(6), dp(2), dp(6), dp(2))
+                textSize = 14f
+                minWidth = dp(36)
+                maxLines = 1
+                isSingleLine = true
+                setSelectAllOnFocus(true)
+            }
+
+        val startInput = holdInput(startSec)
+        val stopInput = holdInput(stopSec)
+        val flow =
+            InlineFlowLayout(this).apply {
+                layoutParams =
+                    android.widget.LinearLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        bottomMargin = dp(8)
+                    }
+                addView(segment(getString(R.string.settings_person_auto_hold_before_start)))
+                addView(startInput)
+                addView(segment(getString(R.string.settings_person_auto_hold_between)))
+                addView(stopInput)
+                addView(segment(getString(R.string.settings_person_auto_hold_after_stop)))
+            }
+        container.addView(flow)
+        return startInput to stopInput
+    }
+
+    private fun addVoiceCommandInlineRow(
+        container: android.widget.LinearLayout,
+        labelRes: Int,
+        initial: String,
+        hintRes: Int,
+    ): EditText {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        val row =
+            android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                layoutParams =
+                    android.widget.LinearLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        bottomMargin = dp(8)
+                    }
+            }
+        row.addView(
+            TextView(this).apply {
+                text = getString(labelRes)
+                textSize = 14f
+                includeFontPadding = false
+                setPadding(0, 0, dp(8), 0)
+            },
+        )
+        val input =
+            EditText(this).apply {
+                setText(initial)
+                hint = getString(hintRes)
+                setBackgroundResource(R.drawable.bg_settings_inline_number)
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                textSize = 14f
+                maxLines = 1
+                isSingleLine = true
+                layoutParams =
+                    android.widget.LinearLayout.LayoutParams(
+                        0,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                        1f,
+                    )
+            }
+        row.addView(input)
+        container.addView(row)
+        return input
+    }
+
+    private fun addTimelapseIntervalInlineRow(
+        container: android.widget.LinearLayout,
+        intervalSec: Float,
+    ): EditText {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        fun segment(text: String): TextView =
+            TextView(this).apply {
+                this.text = text
+                textSize = 14f
+                includeFontPadding = false
+            }
+
+        val intervalInput =
+            EditText(this).apply {
+                setText(formatPersonHoldSec(intervalSec))
+                inputType =
+                    android.text.InputType.TYPE_CLASS_NUMBER or
+                        android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+                setBackgroundResource(R.drawable.bg_settings_inline_number)
+                gravity = android.view.Gravity.CENTER
+                setPadding(dp(6), dp(2), dp(6), dp(2))
+                textSize = 14f
+                minWidth = dp(36)
+                maxLines = 1
+                isSingleLine = true
+                setSelectAllOnFocus(true)
+            }
+        val flow =
+            InlineFlowLayout(this).apply {
+                layoutParams =
+                    android.widget.LinearLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        bottomMargin = dp(8)
+                    }
+                addView(segment(getString(R.string.settings_timelapse_interval_before)))
+                addView(intervalInput)
+                addView(segment(getString(R.string.settings_timelapse_interval_after)))
+            }
+        container.addView(flow)
+        return intervalInput
+    }
+
     /** Saved STREAM_MUSIC volume to restore after feedback finishes. */
     private var savedMusicVolume: Int? = null
     /** Number of in-flight feedback plays. STREAM_MUSIC is restored when this reaches 0. */
@@ -2384,24 +2532,16 @@ class MainActivity : AppCompatActivity() {
             val pad = (resources.displayMetrics.density * 20).toInt()
             setPadding(pad, pad, pad, pad)
         }
-        fun addLine(text: CharSequence, big: Boolean = false) {
+        fun addLine(text: CharSequence, big: Boolean = false, bold: Boolean = false) {
             val tv = TextView(this)
             tv.text = text
             tv.textSize = if (big) 16f else 14f
+            if (bold) tv.setTypeface(tv.typeface, android.graphics.Typeface.BOLD)
             tv.setPadding(0, 0, 0, (resources.displayMetrics.density * 8).toInt())
             tv.setTextIsSelectable(true)
             ll.addView(tv)
         }
         addLine(getString(R.string.settings_version, appVersionName()))
-        addLine(
-            getString(
-                R.string.settings_remote_status,
-                getString(if (remoteEnabled) R.string.settings_state_on else R.string.settings_state_off),
-            ),
-            big = true,
-        )
-        val failed = remoteManager?.failedAuthAttempts() ?: 0
-        addLine(getString(R.string.settings_failed_attempts, failed))
 
         val autoPersonRow =
             CheckBox(this).apply {
@@ -2412,32 +2552,13 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         ll.addView(autoPersonRow)
-        addLine(getString(R.string.settings_auto_person_hint))
-        addLine(getString(R.string.settings_person_auto_start_hold))
-        val personStartHoldInput =
-            EditText(this).apply {
-                setText(formatPersonHoldSec(personAutoStartHoldSec))
-                inputType =
-                    android.text.InputType.TYPE_CLASS_NUMBER or
-                        android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
-                hint = getString(R.string.settings_person_auto_start_hold_hint)
-            }
-        ll.addView(personStartHoldInput)
-        addLine(getString(R.string.settings_person_auto_stop_hold))
-        val personStopHoldInput =
-            EditText(this).apply {
-                setText(formatPersonHoldSec(personAutoStopHoldSec))
-                inputType =
-                    android.text.InputType.TYPE_CLASS_NUMBER or
-                        android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
-                hint = getString(R.string.settings_person_auto_stop_hold_hint)
-            }
-        ll.addView(personStopHoldInput)
+        val (personStartHoldInput, personStopHoldInput) =
+            addPersonAutoHoldInlineRow(ll, personAutoStartHoldSec, personAutoStopHoldSec)
 
-        addLine(getString(R.string.settings_person_sensitivity), big = true)
+        addLine(getString(R.string.settings_person_sensitivity), big = true, bold = true)
         val sensitivityGroup =
             android.widget.RadioGroup(this).apply {
-                orientation = android.widget.RadioGroup.VERTICAL
+                orientation = android.widget.RadioGroup.HORIZONTAL
             }
         val currentSensitivity = personDetectionSensitivity
         for (sensitivity in PersonDetectionSensitivity.entries) {
@@ -2456,7 +2577,6 @@ class MainActivity : AppCompatActivity() {
             sensitivityGroup.addView(rb)
         }
         ll.addView(sensitivityGroup)
-        addLine(getString(R.string.settings_person_sensitivity_hint))
 
         val audioFeedbackRow =
             CheckBox(this).apply {
@@ -2469,59 +2589,69 @@ class MainActivity : AppCompatActivity() {
         ll.addView(audioFeedbackRow)
         addLine(getString(R.string.settings_audio_feedback_hint))
 
-        addLine(getString(R.string.settings_voice_commands), big = true)
-        addLine(getString(R.string.settings_voice_photo))
+        addLine(getString(R.string.settings_voice_commands), big = true, bold = true)
         val photoVoiceInput =
-            EditText(this).apply {
-                setText(VoiceCommandPhrases.joinAliases(voiceCommandPhrases.photoAliases))
-                hint = getString(R.string.settings_voice_photo_hint)
-            }
-        ll.addView(photoVoiceInput)
-        addLine(getString(R.string.settings_voice_start))
+            addVoiceCommandInlineRow(
+                ll,
+                R.string.settings_voice_photo,
+                VoiceCommandPhrases.joinAliases(voiceCommandPhrases.photoAliases),
+                R.string.settings_voice_photo_hint,
+            )
         val startVoiceInput =
-            EditText(this).apply {
-                setText(VoiceCommandPhrases.joinAliases(voiceCommandPhrases.startVideoAliases))
-                hint = getString(R.string.settings_voice_start_hint)
-            }
-        ll.addView(startVoiceInput)
-        addLine(getString(R.string.settings_voice_stop))
+            addVoiceCommandInlineRow(
+                ll,
+                R.string.settings_voice_start,
+                VoiceCommandPhrases.joinAliases(voiceCommandPhrases.startVideoAliases),
+                R.string.settings_voice_start_hint,
+            )
         val stopVoiceInput =
-            EditText(this).apply {
-                setText(VoiceCommandPhrases.joinAliases(voiceCommandPhrases.stopVideoAliases))
-                hint = getString(R.string.settings_voice_stop_hint)
-            }
-        ll.addView(stopVoiceInput)
+            addVoiceCommandInlineRow(
+                ll,
+                R.string.settings_voice_stop,
+                VoiceCommandPhrases.joinAliases(voiceCommandPhrases.stopVideoAliases),
+                R.string.settings_voice_stop_hint,
+            )
 
-        addLine(getString(R.string.settings_timelapse), big = true)
+        addLine(getString(R.string.settings_timelapse), big = true, bold = true)
+        val timelapseToggleRow =
+            android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                layoutParams =
+                    android.widget.LinearLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        bottomMargin = (resources.displayMetrics.density * 8).toInt()
+                    }
+            }
         val timelapseRow =
             CheckBox(this).apply {
                 text = getString(R.string.settings_timelapse_enable)
                 isChecked = timelapseEnabled
                 isEnabled = !isCaptureBusy()
+                layoutParams =
+                    android.widget.LinearLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
             }
-        ll.addView(timelapseRow)
         val timelapseWithAudioRow =
             CheckBox(this).apply {
                 text = getString(R.string.settings_timelapse_with_audio_enable)
                 isChecked = timelapseWithAudioEnabled
                 isEnabled = !isCaptureBusy()
+                setPadding(0, paddingTop, paddingRight, paddingBottom)
+                maxLines = 1
+                layoutParams =
+                    android.widget.LinearLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
             }
-        ll.addView(timelapseWithAudioRow)
-        val intervalInput =
-            EditText(this).apply {
-                setText(
-                    if (timelapseIntervalSec % 1f == 0f) {
-                        timelapseIntervalSec.toInt().toString()
-                    } else {
-                        timelapseIntervalSec.toString()
-                    },
-                )
-                inputType = android.text.InputType.TYPE_CLASS_NUMBER or
-                    android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
-                hint = getString(R.string.settings_timelapse_interval_hint)
-            }
-        ll.addView(intervalInput)
-        addLine(getString(R.string.settings_timelapse_hint))
+        timelapseToggleRow.addView(timelapseRow)
+        timelapseToggleRow.addView(timelapseWithAudioRow)
+        ll.addView(timelapseToggleRow)
+        val intervalInput = addTimelapseIntervalInlineRow(ll, timelapseIntervalSec)
         fun syncTimelapseUi() {
             val timelapseOn = timelapseEnabled || timelapseWithAudioEnabled
             intervalInput.isEnabled = timelapseOn && !isCaptureBusy()
@@ -2544,7 +2674,7 @@ class MainActivity : AppCompatActivity() {
         }
         syncTimelapseUi()
 
-        addLine(getString(R.string.settings_capture_resolution), big = true)
+        addLine(getString(R.string.settings_capture_resolution), big = true, bold = true)
         val resolutionGroup = android.widget.RadioGroup(this).apply {
             orientation = android.widget.RadioGroup.VERTICAL
         }
@@ -2576,18 +2706,15 @@ class MainActivity : AppCompatActivity() {
             resolutionGroup.addView(rb)
         }
         ll.addView(resolutionGroup)
-        addLine(getString(R.string.settings_capture_resolution_hint))
 
         if (info != null) {
+            val failed = remoteManager?.failedAuthAttempts() ?: 0
+            addLine(getString(R.string.settings_failed_attempts, failed))
             addLine(getString(R.string.settings_server_url, info.serverUrl))
             addLine(getString(R.string.settings_pin, info.pin))
             addLine(getString(R.string.remote_connection_ca_url, "${info.serverUrl}ca.crt"))
             addLine(getString(R.string.remote_connection_ca_hint))
-            addLine(getString(R.string.settings_wifi_hint))
             addLine(getString(R.string.settings_idle_note))
-        } else {
-            addLine(getString(R.string.settings_remote_inactive))
-            addLine(getString(R.string.settings_wifi_hint))
         }
 
         val scrollView =
@@ -2634,13 +2761,7 @@ class MainActivity : AppCompatActivity() {
                             getString(R.string.settings_timelapse_interval_invalid),
                             Toast.LENGTH_SHORT,
                         ).show()
-                        intervalInput.setText(
-                            if (savedIntervalSec % 1f == 0f) {
-                                savedIntervalSec.toInt().toString()
-                            } else {
-                                savedIntervalSec.toString()
-                            },
-                        )
+                        intervalInput.setText(formatPersonHoldSec(savedIntervalSec))
                     } else {
                         timelapseIntervalSec = parsed
                     }

@@ -67,18 +67,15 @@
     <string name="remote_connection_ca_hint">Windows: double-click the .crt → Install Certificate → Local Machine or Current User → Trusted Root Certification Authorities. Firefox: Settings → Privacy → Certificates → Authorities → Import.</string>
 
     <string name="settings_auto_person">Auto record when a person is in view (offline detection)</string>
-    <string name="settings_auto_person_hint">Start recording after a person stays in view; stop after everyone leaves. Adjust hold times below (defaults 2\u00A0s / 5\u00A0s).</string>
-    <string name="settings_person_auto_start_hold">Auto-record start hold (seconds)</string>
-    <string name="settings_person_auto_start_hold_hint">Seconds with a person before recording starts (1\u2013120, default 2)</string>
-    <string name="settings_person_auto_stop_hold">Auto-record stop hold (seconds)</string>
-    <string name="settings_person_auto_stop_hold_hint">Seconds with no person before recording stops (1\u2013120, default 5)</string>
+    <string name="settings_person_auto_hold_before_start">Start after </string>
+    <string name="settings_person_auto_hold_between"> s detect a person, stop </string>
+    <string name="settings_person_auto_hold_after_stop"> s after everyone leaves.</string>
     <string name="settings_person_auto_start_hold_invalid">Enter start hold between 1 and 120 seconds.</string>
     <string name="settings_person_auto_stop_hold_invalid">Enter stop hold between 1 and 120 seconds.</string>
     <string name="settings_person_sensitivity">Person detection sensitivity</string>
     <string name="settings_sensitivity_high">High</string>
     <string name="settings_sensitivity_medium">Medium</string>
     <string name="settings_sensitivity_low">Low</string>
-    <string name="settings_person_sensitivity_hint">High detects partial bodies sooner; Low requires a clearer pose. Hold times above apply to auto-record start and stop.</string>
     <string name="settings_audio_feedback">Audio feedback (shutter and voice prompts)</string>
     <string name="settings_audio_feedback_hint">When off, recording still starts and stops normally without spoken cues.</string>
     <string name="settings_voice_commands">Voice commands</string>
@@ -90,10 +87,10 @@
     <string name="settings_voice_stop_hint">Comma-separated aliases. Default: 停止录像,停止录象,停止录相</string>
     <string name="settings_voice_invalid">Enter at least one phrase per command (comma-separated aliases allowed).</string>
     <string name="settings_timelapse">Timelapse recording</string>
-    <string name="settings_timelapse_enable">Timelapse mode (video only, no audio)</string>
-    <string name="settings_timelapse_with_audio_enable">Timelapse with audio</string>
-    <string name="settings_timelapse_interval_hint">Seconds between frames (1\u20133600)</string>
-    <string name="settings_timelapse_hint">Captures one frame every N seconds and plays back at normal speed. Choose video-only or with audio. Works with auto person-record using your start/stop hold times.</string>
+    <string name="settings_timelapse_enable">Timelapse</string>
+    <string name="settings_timelapse_with_audio_enable">with audio</string>
+    <string name="settings_timelapse_interval_before">Captures one frame every </string>
+    <string name="settings_timelapse_interval_after"> seconds and plays back at normal speed</string>
     <string name="settings_timelapse_interval_invalid">Enter seconds between 1 and 3600.</string>
     <string name="status_video_timelapse_started">Timelapse recording (no audio). Say \u300c\u505c\u6b62\u5f55\u50cf\u300d or tap preview to stop.</string>
     <string name="status_video_timelapse_audio_started">Timelapse recording (with audio). Say \u300c\u505c\u6b62\u5f55\u50cf\u300d or tap preview to stop.</string>
