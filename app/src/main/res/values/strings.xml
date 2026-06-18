@@ -43,6 +43,10 @@
     <string name="status_remote_port_in_use">Port 8443 is busy (often from USB debugging). Run adb reverse --remove tcp:8443 or disconnect USB, then try again.</string>
     <string name="status_remote_consumed">Sent %1$d file(s) and removed them from this phone.</string>
 
+    <string name="recording_storage_bar_desc">Remaining device storage</string>
+    <string name="storage_warning_message">Storage is below 5 GB. Free space soon or the recording may stop.</string>
+    <string name="storage_warning_dismiss">Dismiss</string>
+
     <string name="settings_title">Settings</string>
     <string name="settings_version">Version %1$s</string>
     <string name="settings_close">Close</string>

@@ -1,5 +1,5 @@
 RubyCam — Project Summary
-Last updated: 2026-06-18 (version 7.4.2, versionCode 93)
+Last updated: 2026-06-18 (version 7.4.3, versionCode 94)
 
 ================================================================================
 What you wanted
@@ -9,7 +9,7 @@ with no internet connection required, that saves photos and videos to the same
 gallery folder as the built-in camera (DCIM/RubyCam).
 
 ================================================================================
-What the app does today (v7.4.2)
+What the app does today (v7.4.3)
 ================================================================================
 
 1. Hands-free voice control (offline, Mandarin)
@@ -118,11 +118,20 @@ What the app does today (v7.4.2)
      general, voice commands, timelapse, capture resolution; remote details when
      server ON)
    - Center: app title
-   - Right: preview aspect (16:9 / 4:3) + camera switch + remote transfer
+   - Right: **free-storage pill** (label width, green OK / red below 5 GB, updates
+     every 30 s) + preview aspect (16:9 / 4:3) + camera switch + remote transfer
    - Bar is green when idle, red while recording
    - Aspect toggle and camera switch blocked while recording or video-start pending
 
-11. Remote file transfer over LAN (HTTPS)
+11. Storage monitor (while app is in foreground)
+   - RecordingStorageMonitor.kt polls external storage free space every 30 s
+   - Top-bar pill shows formatted free space (RecordingStorageBarView.kt)
+   - **During recording:** if free space &lt; 5 GB, a dismissible warning banner
+     appears **centered on the preview** (recording continues)
+   - Unit tests: RecordingStorageMonitorTest; UI preview via intent extra
+     `preview_storage_warning=true` or StorageWarningPreviewTest
+
+12. Remote file transfer over LAN (HTTPS)
    - Tap Wi‑Fi icon → starts embedded **HTTPS** server on port **8443** (DCIM/RubyCam)
    - Private root CA + hostname leaf TLS cert for stable mDNS `rubycam-xxxx.local` (IP changes OK)
    - `GET /ca.crt` downloads root CA for one-time install on each PC (removes browser warnings)
@@ -156,6 +165,10 @@ What the app does today (v7.4.2)
 ================================================================================
 Version history (high level)
 ================================================================================
+v7.4.3 (2026-06-18): versionCode 94 — **storage monitor + low-space warning:**
+  - Top-bar free-space pill (green / red at 5 GB); 30 s refresh; warning banner
+    centered on preview during recording when low; tests + preview intent
+
 v7.4.2 (2026-06-18): versionCode 93 — **Settings & Wi‑Fi dialog UX refresh:**
   - Grouped green card sections, bold headers, muted hints; inline green edits for
     person hold times, voice phrases, and timelapse interval (baseline-aligned with text)

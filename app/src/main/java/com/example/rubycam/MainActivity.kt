@@ -120,6 +120,9 @@ class MainActivity : AppCompatActivity() {
     private var aspectTransitionTimeoutRunnable: Runnable? = null
     /** True while a video is recording → keep torch on through camera-flip etc. */
     private var torchKeepOn = false
+    private val storageMonitorHandler = Handler(Looper.getMainLooper())
+    private var storagePollRunnable: Runnable? = null
+    private var storageLowWarningShown = false
 
     private fun isVideoRecording(): Boolean = camera2RecordingActive
 
@@ -602,11 +605,41 @@ class MainActivity : AppCompatActivity() {
         applyTopBarIdleColor()
         wireTopBarButtons()
         wirePreviewTap()
+        binding.storageWarningDismiss.setOnClickListener {
+            binding.storageWarningBanner.visibility = View.GONE
+        }
         initPersonDetection()
         updateRemoteButtonAppearance()
         setStatusTextRes(R.string.vosk_intro)
         initAudioFeedback()
         ensurePermissions()
+        maybePreviewStorageWarning(intent)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        maybePreviewStorageWarning(intent)
+    }
+
+    private var pendingStorageWarningPreview = false
+
+    private fun wantsStorageWarningPreview(intent: android.content.Intent?): Boolean {
+        if (intent == null) return false
+        if (intent.getBooleanExtra(EXTRA_PREVIEW_STORAGE_WARNING, false)) return true
+        return intent.getStringExtra(EXTRA_PREVIEW_STORAGE_WARNING)?.equals("true", ignoreCase = true) == true
+    }
+
+    private fun maybePreviewStorageWarning(intent: android.content.Intent?) {
+        if (wantsStorageWarningPreview(intent)) {
+            pendingStorageWarningPreview = true
+        }
+    }
+
+    /** Shows the low-storage banner for UI preview / instrumentation tests. */
+    internal fun showStorageWarningPreview() {
+        storageLowWarningShown = true
+        binding.storageWarningBanner.visibility = View.VISIBLE
     }
 
     private fun prefs() = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
@@ -1331,6 +1364,60 @@ class MainActivity : AppCompatActivity() {
         binding.topBar.setBackgroundColor(c)
         window.statusBarColor = c
         updatePreviewAspectButton()
+        if (!active) {
+            hideStorageWarningAfterRecording()
+        }
+    }
+
+    private fun storageMonitorPath(): File = Environment.getExternalStorageDirectory()
+
+    private fun startStorageMonitor() {
+        updateStorageStatusUi()
+        scheduleNextStoragePoll()
+    }
+
+    private fun stopStorageMonitor() {
+        storagePollRunnable?.let { storageMonitorHandler.removeCallbacks(it) }
+        storagePollRunnable = null
+    }
+
+    private fun scheduleNextStoragePoll() {
+        storagePollRunnable?.let { storageMonitorHandler.removeCallbacks(it) }
+        storagePollRunnable =
+            Runnable {
+                if (!isFinishing) {
+                    updateStorageStatusUi()
+                    scheduleNextStoragePoll()
+                }
+            }
+        storageMonitorHandler.postDelayed(
+            storagePollRunnable!!,
+            RecordingStorageMonitor.POLL_INTERVAL_MS,
+        )
+    }
+
+    private fun updateStorageStatusUi() {
+        val snapshot = RecordingStorageMonitor.querySnapshot(storageMonitorPath())
+        val level = RecordingStorageMonitor.fillLevel(snapshot)
+        val barLevel = RecordingStorageMonitor.barLevel(snapshot)
+        binding.recordingStorageBar.setStorage(level, snapshot.freeBytes, barLevel)
+        if (isVideoRecording() &&
+            RecordingStorageMonitor.isLowStorage(snapshot.freeBytes) &&
+            !storageLowWarningShown
+        ) {
+            storageLowWarningShown = true
+            binding.storageWarningBanner.visibility = View.VISIBLE
+        }
+    }
+
+    private fun resetStorageWarningForRecording() {
+        storageLowWarningShown = false
+        binding.storageWarningBanner.visibility = View.GONE
+    }
+
+    private fun hideStorageWarningAfterRecording() {
+        binding.storageWarningBanner.visibility = View.GONE
+        storageLowWarningShown = false
     }
 
     private fun applyTopBarIdleColor() {
@@ -1915,6 +2002,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onVideoRecordingStarted(autoStarted: Boolean) {
+        resetStorageWarningForRecording()
         setTopBarVideoRecording(true)
         if (canDimVideoTorch) {
             torchKeepOn = true
@@ -2884,9 +2972,15 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         keepAwakeWhenCharging.onResume()
         screenIdleDimmer.onResume()
+        startStorageMonitor()
+        if (pendingStorageWarningPreview) {
+            pendingStorageWarningPreview = false
+            binding.root.post { showStorageWarningPreview() }
+        }
     }
 
     override fun onPause() {
+        stopStorageMonitor()
         screenIdleDimmer.onPause()
         keepAwakeWhenCharging.onPause()
         super.onPause()
@@ -2943,6 +3037,7 @@ class MainActivity : AppCompatActivity() {
             // ignore
         }
         remoteManager = null
+        stopStorageMonitor()
         super.onDestroy()
         voskVoiceHelper?.shutdown()
         voskVoiceHelper = null
@@ -2959,6 +3054,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "RubyCam"
+        const val EXTRA_PREVIEW_STORAGE_WARNING = "preview_storage_warning"
         private const val PREFS_NAME = "rubycam_prefs"
         private const val PREF_AUTO_PERSON_RECORD = "auto_person_record"
         private const val PREF_PERSON_DETECTION_SENSITIVITY = "person_detection_sensitivity"
