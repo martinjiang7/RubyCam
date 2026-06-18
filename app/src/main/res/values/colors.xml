@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="settings_section_bg">#F1F8E9</color>
+    <color name="settings_section_title">#1B5E20</color>
+    <color name="settings_text_secondary">#757575</color>
+    <color name="settings_text_muted">#9E9E9E</color>
+</resources>

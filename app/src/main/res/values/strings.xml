@@ -57,6 +57,10 @@
     <string name="settings_wifi_hint">Both devices must be on the same Wi\u2011Fi network.</string>
 
     <string name="remote_connection_title">Download files from PC</string>
+    <string name="remote_connection_section_pin">PIN</string>
+    <string name="remote_connection_section_urls">Browser URLs</string>
+    <string name="remote_connection_section_trust">Trust &amp; security</string>
+    <string name="remote_connection_section_notes">Notes</string>
     <string name="remote_connection_pin_label">Enter this PIN on your PC:</string>
     <string name="remote_connection_url_label">Open in browser (bookmark this hostname):</string>
     <string name="remote_connection_ip_url_label">If the hostname fails, use this IP URL (include https and :8443):</string>
@@ -66,7 +70,11 @@
     <string name="remote_connection_ca_url">Install root CA on PC (once): %1$s</string>
     <string name="remote_connection_ca_hint">Windows: double-click the .crt → Install Certificate → Local Machine or Current User → Trusted Root Certification Authorities. Firefox: Settings → Privacy → Certificates → Authorities → Import.</string>
 
-    <string name="settings_auto_person">Auto record when a person is in view (offline detection)</string>
+    <string name="settings_section_person_detection">Person detection</string>
+    <string name="settings_section_general">General</string>
+    <string name="settings_section_remote">Remote transfer</string>
+    <string name="settings_sensitivity_label">Sensitivity</string>
+    <string name="settings_auto_person">Auto record when person in view</string>
     <string name="settings_person_auto_hold_before_start">Start after </string>
     <string name="settings_person_auto_hold_between"> s detect a person, stop </string>
     <string name="settings_person_auto_hold_after_stop"> s after everyone leaves.</string>
@@ -79,11 +87,11 @@
     <string name="settings_audio_feedback">Audio feedback (shutter and voice prompts)</string>
     <string name="settings_audio_feedback_hint">When off, recording still starts and stops normally without spoken cues.</string>
     <string name="settings_voice_commands">Voice commands</string>
-    <string name="settings_voice_photo">Photo command</string>
+    <string name="settings_voice_photo">Photo</string>
     <string name="settings_voice_photo_hint">Default: 拍照</string>
-    <string name="settings_voice_start">Start recording</string>
+    <string name="settings_voice_start">Start</string>
     <string name="settings_voice_start_hint">Comma-separated aliases. Default: 开始录像,开始录象,开始录相</string>
-    <string name="settings_voice_stop">Stop recording</string>
+    <string name="settings_voice_stop">Stop</string>
     <string name="settings_voice_stop_hint">Comma-separated aliases. Default: 停止录像,停止录象,停止录相</string>
     <string name="settings_voice_invalid">Enter at least one phrase per command (comma-separated aliases allowed).</string>
     <string name="settings_timelapse">Timelapse recording</string>

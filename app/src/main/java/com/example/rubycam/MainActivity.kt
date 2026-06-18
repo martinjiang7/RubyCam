@@ -319,39 +319,54 @@ class MainActivity : AppCompatActivity() {
             sec.toString()
         }
 
+    private fun settingsInlineSentenceSegment(text: String): TextView =
+        TextView(this).apply {
+            this.text = text
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.settings_text_secondary))
+            includeFontPadding = false
+        }
+
+    private fun settingsInlineNumberEdit(initial: String): EditText =
+        EditText(this).apply {
+            setText(initial)
+            inputType =
+                android.text.InputType.TYPE_CLASS_NUMBER or
+                    android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            applySettingsInlineEditStyle()
+            minWidth = settingsDp(28)
+            setSelectAllOnFocus(true)
+        }
+
+    private fun settingsInlineTextEdit(initial: String, hint: String): EditText =
+        EditText(this).apply {
+            setText(initial)
+            this.hint = hint
+            applySettingsInlineEditStyle()
+            setSelectAllOnFocus(true)
+        }
+
+    private fun EditText.applySettingsInlineEditStyle() {
+        setBackgroundResource(R.drawable.bg_settings_inline_number)
+        textSize = 13f
+        setTextColor(ContextCompat.getColor(context, R.color.settings_text_secondary))
+        typeface = android.graphics.Typeface.DEFAULT
+        includeFontPadding = false
+        gravity = android.view.Gravity.CENTER_VERTICAL
+        setPadding(settingsDp(4), settingsDp(0), settingsDp(4), settingsDp(0))
+        minHeight = 0
+        minimumHeight = 0
+        maxLines = 1
+        isSingleLine = true
+    }
+
     private fun addPersonAutoHoldInlineRow(
         container: android.widget.LinearLayout,
         startSec: Float,
         stopSec: Float,
     ): Pair<EditText, EditText> {
-        val density = resources.displayMetrics.density
-        fun dp(v: Int): Int = (v * density).toInt()
-
-        fun segment(text: String): TextView =
-            TextView(this).apply {
-                this.text = text
-                textSize = 14f
-                includeFontPadding = false
-            }
-
-        fun holdInput(initial: Float): EditText =
-            EditText(this).apply {
-                setText(formatPersonHoldSec(initial))
-                inputType =
-                    android.text.InputType.TYPE_CLASS_NUMBER or
-                        android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
-                setBackgroundResource(R.drawable.bg_settings_inline_number)
-                gravity = android.view.Gravity.CENTER
-                setPadding(dp(6), dp(2), dp(6), dp(2))
-                textSize = 14f
-                minWidth = dp(36)
-                maxLines = 1
-                isSingleLine = true
-                setSelectAllOnFocus(true)
-            }
-
-        val startInput = holdInput(startSec)
-        val stopInput = holdInput(stopSec)
+        val startInput = settingsInlineNumberEdit(formatPersonHoldSec(startSec))
+        val stopInput = settingsInlineNumberEdit(formatPersonHoldSec(stopSec))
         val flow =
             InlineFlowLayout(this).apply {
                 layoutParams =
@@ -359,13 +374,13 @@ class MainActivity : AppCompatActivity() {
                         android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                         android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
                     ).apply {
-                        bottomMargin = dp(8)
+                        topMargin = settingsDp(4)
                     }
-                addView(segment(getString(R.string.settings_person_auto_hold_before_start)))
+                addView(settingsInlineSentenceSegment(getString(R.string.settings_person_auto_hold_before_start)))
                 addView(startInput)
-                addView(segment(getString(R.string.settings_person_auto_hold_between)))
+                addView(settingsInlineSentenceSegment(getString(R.string.settings_person_auto_hold_between)))
                 addView(stopInput)
-                addView(segment(getString(R.string.settings_person_auto_hold_after_stop)))
+                addView(settingsInlineSentenceSegment(getString(R.string.settings_person_auto_hold_after_stop)))
             }
         container.addView(flow)
         return startInput to stopInput
@@ -377,38 +392,26 @@ class MainActivity : AppCompatActivity() {
         initial: String,
         hintRes: Int,
     ): EditText {
-        val density = resources.displayMetrics.density
-        fun dp(v: Int): Int = (v * density).toInt()
-
         val row =
             android.widget.LinearLayout(this).apply {
                 orientation = android.widget.LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
+                isBaselineAligned = true
                 layoutParams =
                     android.widget.LinearLayout.LayoutParams(
                         android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                         android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
                     ).apply {
-                        bottomMargin = dp(8)
+                        bottomMargin = settingsDp(4)
                     }
             }
         row.addView(
-            TextView(this).apply {
-                text = getString(labelRes)
-                textSize = 14f
-                includeFontPadding = false
-                setPadding(0, 0, dp(8), 0)
+            settingsInlineSentenceSegment(getString(labelRes)).apply {
+                minWidth = settingsDp(52)
+                setPadding(0, 0, settingsDp(8), 0)
             },
         )
         val input =
-            EditText(this).apply {
-                setText(initial)
-                hint = getString(hintRes)
-                setBackgroundResource(R.drawable.bg_settings_inline_number)
-                setPadding(dp(8), dp(4), dp(8), dp(4))
-                textSize = 14f
-                maxLines = 1
-                isSingleLine = true
+            settingsInlineTextEdit(initial, getString(hintRes)).apply {
                 layoutParams =
                     android.widget.LinearLayout.LayoutParams(
                         0,
@@ -421,35 +424,125 @@ class MainActivity : AppCompatActivity() {
         return input
     }
 
+    private fun settingsDp(v: Int): Int = (resources.displayMetrics.density * v).toInt()
+
+    private fun addSettingsSectionTitle(
+        parent: android.widget.LinearLayout,
+        title: CharSequence,
+        first: Boolean = false,
+    ) {
+        parent.addView(
+            TextView(this).apply {
+                text = title
+                textSize = 15f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.settings_section_title))
+                setPadding(0, settingsDp(if (first) 4 else 14), 0, settingsDp(6))
+            },
+        )
+    }
+
+    private fun createSettingsSectionCard(parent: android.widget.LinearLayout): android.widget.LinearLayout {
+        val card =
+            android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding(settingsDp(12), settingsDp(10), settingsDp(12), settingsDp(10))
+                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_settings_section)
+                layoutParams =
+                    android.widget.LinearLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        bottomMargin = settingsDp(4)
+                    }
+            }
+        parent.addView(card)
+        return card
+    }
+
+    private fun addSettingsSubLabel(
+        parent: android.widget.LinearLayout,
+        text: CharSequence,
+        topPaddingDp: Int = 8,
+    ) {
+        parent.addView(
+            TextView(this).apply {
+                this.text = text
+                textSize = 13f
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.settings_text_secondary))
+                setPadding(0, settingsDp(topPaddingDp), 0, settingsDp(4))
+            },
+        )
+    }
+
+    private fun addSettingsDetailLine(
+        parent: android.widget.LinearLayout,
+        text: CharSequence,
+    ) {
+        parent.addView(
+            TextView(this).apply {
+                this.text = text
+                textSize = 14f
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.settings_text_secondary))
+                setPadding(0, settingsDp(2), 0, settingsDp(4))
+                setTextIsSelectable(true)
+            },
+        )
+    }
+
+    private fun addSettingsProminentValue(
+        parent: android.widget.LinearLayout,
+        text: CharSequence,
+    ) {
+        parent.addView(
+            TextView(this).apply {
+                this.text = text
+                textSize = 28f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.settings_section_title))
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                setPadding(0, settingsDp(4), 0, settingsDp(4))
+                setTextIsSelectable(true)
+            },
+        )
+    }
+
+    private fun addSettingsSecondaryLine(
+        parent: android.widget.LinearLayout,
+        text: CharSequence,
+    ) {
+        parent.addView(
+            TextView(this).apply {
+                this.text = text
+                textSize = 12f
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.settings_text_muted))
+                setPadding(0, settingsDp(2), 0, settingsDp(2))
+                setTextIsSelectable(true)
+            },
+        )
+    }
+
+    private fun compactCheckBox(textRes: Int, initChecked: Boolean): CheckBox =
+        CheckBox(this).apply {
+            text = getString(textRes)
+            isChecked = initChecked
+            textSize = 14f
+            setPadding(settingsDp(0), settingsDp(2), 0, settingsDp(2))
+        }
+
+    private fun compactRadioButton(textRes: Int, checked: Boolean): android.widget.RadioButton =
+        android.widget.RadioButton(this).apply {
+            text = getString(textRes)
+            isChecked = checked
+            textSize = 14f
+            setPadding(settingsDp(0), settingsDp(0), settingsDp(8), settingsDp(0))
+        }
+
     private fun addTimelapseIntervalInlineRow(
         container: android.widget.LinearLayout,
         intervalSec: Float,
     ): EditText {
-        val density = resources.displayMetrics.density
-        fun dp(v: Int): Int = (v * density).toInt()
-
-        fun segment(text: String): TextView =
-            TextView(this).apply {
-                this.text = text
-                textSize = 14f
-                includeFontPadding = false
-            }
-
-        val intervalInput =
-            EditText(this).apply {
-                setText(formatPersonHoldSec(intervalSec))
-                inputType =
-                    android.text.InputType.TYPE_CLASS_NUMBER or
-                        android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
-                setBackgroundResource(R.drawable.bg_settings_inline_number)
-                gravity = android.view.Gravity.CENTER
-                setPadding(dp(6), dp(2), dp(6), dp(2))
-                textSize = 14f
-                minWidth = dp(36)
-                maxLines = 1
-                isSingleLine = true
-                setSelectAllOnFocus(true)
-            }
+        val intervalInput = settingsInlineNumberEdit(formatPersonHoldSec(intervalSec))
         val flow =
             InlineFlowLayout(this).apply {
                 layoutParams =
@@ -457,11 +550,11 @@ class MainActivity : AppCompatActivity() {
                         android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                         android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
                     ).apply {
-                        bottomMargin = dp(8)
+                        topMargin = settingsDp(6)
                     }
-                addView(segment(getString(R.string.settings_timelapse_interval_before)))
+                addView(settingsInlineSentenceSegment(getString(R.string.settings_timelapse_interval_before)))
                 addView(intervalInput)
-                addView(segment(getString(R.string.settings_timelapse_interval_after)))
+                addView(settingsInlineSentenceSegment(getString(R.string.settings_timelapse_interval_after)))
             }
         container.addView(flow)
         return intervalInput
@@ -2426,45 +2519,40 @@ class MainActivity : AppCompatActivity() {
 
     private fun showRemoteConnectionDialog(info: RemoteTransferManager.Info) {
         dismissRemoteConnectionDialog()
-        val density = resources.displayMetrics.density
-        val pad = (density * 20).toInt()
-        val gap = (density * 8).toInt()
         val ll =
             android.widget.LinearLayout(this).apply {
                 orientation = android.widget.LinearLayout.VERTICAL
-                setPadding(pad, pad, pad, pad)
+                setPadding(settingsDp(16), settingsDp(4), settingsDp(16), settingsDp(12))
             }
-        fun addLine(
-            text: CharSequence,
-            textSizeSp: Float = 14f,
-            bold: Boolean = false,
-            centered: Boolean = false,
-        ) {
-            val tv =
-                TextView(this).apply {
-                    this.text = text
-                    textSize = textSizeSp
-                    if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
-                    gravity = if (centered) android.view.Gravity.CENTER_HORIZONTAL else android.view.Gravity.START
-                    setPadding(0, 0, 0, gap)
-                    setTextIsSelectable(true)
-                }
-            ll.addView(tv)
+
+        addSettingsSectionTitle(ll, getString(R.string.remote_connection_section_pin), first = true)
+        createSettingsSectionCard(ll).apply {
+            addSettingsSubLabel(this, getString(R.string.remote_connection_pin_label), topPaddingDp = 0)
+            addSettingsProminentValue(this, info.pin)
         }
 
-        addLine(getString(R.string.remote_connection_pin_label), textSizeSp = 14f)
-        addLine(info.pin, textSizeSp = 32f, bold = true, centered = true)
-        addLine(getString(R.string.remote_connection_url_label), textSizeSp = 14f)
-        addLine(info.serverUrl, textSizeSp = 16f)
-        addLine(getString(R.string.remote_connection_hostname, info.hostname))
-        addLine(getString(R.string.remote_connection_ip_url_label), textSizeSp = 14f)
-        addLine(LanTransferHost.httpsUrlForIp(info.ipAddress), textSizeSp = 16f)
-        addLine(getString(R.string.remote_connection_https_required))
-        addLine(getString(R.string.remote_connection_ca_url, "${info.serverUrl}ca.crt"))
-        addLine(getString(R.string.remote_connection_ca_hint))
-        addLine(getString(R.string.remote_connection_https_trust))
-        addLine(getString(R.string.settings_wifi_hint))
-        addLine(getString(R.string.settings_idle_note))
+        addSettingsSectionTitle(ll, getString(R.string.remote_connection_section_urls))
+        createSettingsSectionCard(ll).apply {
+            addSettingsSubLabel(this, getString(R.string.remote_connection_url_label), topPaddingDp = 0)
+            addSettingsDetailLine(this, info.serverUrl)
+            addSettingsDetailLine(this, getString(R.string.remote_connection_hostname, info.hostname))
+            addSettingsSubLabel(this, getString(R.string.remote_connection_ip_url_label))
+            addSettingsDetailLine(this, LanTransferHost.httpsUrlForIp(info.ipAddress))
+        }
+
+        addSettingsSectionTitle(ll, getString(R.string.remote_connection_section_trust))
+        createSettingsSectionCard(ll).apply {
+            addSettingsSecondaryLine(this, getString(R.string.remote_connection_https_required))
+            addSettingsDetailLine(this, getString(R.string.remote_connection_ca_url, "${info.serverUrl}ca.crt"))
+            addSettingsSecondaryLine(this, getString(R.string.remote_connection_https_trust))
+            addSettingsSecondaryLine(this, getString(R.string.remote_connection_ca_hint))
+        }
+
+        addSettingsSectionTitle(ll, getString(R.string.remote_connection_section_notes))
+        createSettingsSectionCard(ll).apply {
+            addSettingsSecondaryLine(this, getString(R.string.settings_wifi_hint))
+            addSettingsSecondaryLine(this, getString(R.string.settings_idle_note))
+        }
 
         val scrollView =
             ScrollView(this).apply {
@@ -2473,7 +2561,7 @@ class MainActivity : AppCompatActivity() {
                 layoutParams =
                     android.view.ViewGroup.LayoutParams(
                         android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                        (resources.displayMetrics.heightPixels * 0.75).toInt(),
+                        (resources.displayMetrics.heightPixels * 0.82).toInt(),
                     )
             }
 
@@ -2529,33 +2617,30 @@ class MainActivity : AppCompatActivity() {
         val info = remoteManager?.currentInfo()
         val ll = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
-            val pad = (resources.displayMetrics.density * 20).toInt()
-            setPadding(pad, pad, pad, pad)
+            setPadding(settingsDp(16), settingsDp(4), settingsDp(16), settingsDp(12))
         }
-        fun addLine(text: CharSequence, big: Boolean = false, bold: Boolean = false) {
-            val tv = TextView(this)
-            tv.text = text
-            tv.textSize = if (big) 16f else 14f
-            if (bold) tv.setTypeface(tv.typeface, android.graphics.Typeface.BOLD)
-            tv.setPadding(0, 0, 0, (resources.displayMetrics.density * 8).toInt())
-            tv.setTextIsSelectable(true)
-            ll.addView(tv)
-        }
-        addLine(getString(R.string.settings_version, appVersionName()))
+        ll.addView(
+            TextView(this).apply {
+                text = getString(R.string.settings_version, appVersionName())
+                textSize = 12f
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.settings_text_muted))
+                setPadding(0, 0, 0, settingsDp(8))
+            },
+        )
 
+        addSettingsSectionTitle(ll, getString(R.string.settings_section_person_detection))
+        val personSection = createSettingsSectionCard(ll)
         val autoPersonRow =
-            CheckBox(this).apply {
-                text = getString(R.string.settings_auto_person)
-                isChecked = autoPersonRecordEnabled
+            compactCheckBox(R.string.settings_auto_person, autoPersonRecordEnabled).apply {
                 setOnCheckedChangeListener { _, checked ->
                     autoPersonRecordEnabled = checked
                 }
             }
-        ll.addView(autoPersonRow)
+        personSection.addView(autoPersonRow)
         val (personStartHoldInput, personStopHoldInput) =
-            addPersonAutoHoldInlineRow(ll, personAutoStartHoldSec, personAutoStopHoldSec)
-
-        addLine(getString(R.string.settings_person_sensitivity), big = true, bold = true)
+            addPersonAutoHoldInlineRow(personSection, personAutoStartHoldSec, personAutoStopHoldSec)
+        addSettingsSubLabel(personSection, getString(R.string.settings_sensitivity_label))
         val sensitivityGroup =
             android.widget.RadioGroup(this).apply {
                 orientation = android.widget.RadioGroup.HORIZONTAL
@@ -2563,10 +2648,8 @@ class MainActivity : AppCompatActivity() {
         val currentSensitivity = personDetectionSensitivity
         for (sensitivity in PersonDetectionSensitivity.entries) {
             val rb =
-                android.widget.RadioButton(this).apply {
+                compactRadioButton(sensitivity.labelRes, sensitivity == currentSensitivity).apply {
                     id = View.generateViewId()
-                    text = getString(sensitivity.labelRes)
-                    isChecked = sensitivity == currentSensitivity
                     isEnabled = !isCaptureBusy()
                     setOnCheckedChangeListener { _, checked ->
                         if (!checked) return@setOnCheckedChangeListener
@@ -2576,58 +2659,50 @@ class MainActivity : AppCompatActivity() {
                 }
             sensitivityGroup.addView(rb)
         }
-        ll.addView(sensitivityGroup)
+        personSection.addView(sensitivityGroup)
 
+        addSettingsSectionTitle(ll, getString(R.string.settings_section_general))
+        val generalSection = createSettingsSectionCard(ll)
         val audioFeedbackRow =
-            CheckBox(this).apply {
-                text = getString(R.string.settings_audio_feedback)
-                isChecked = audioFeedbackEnabled
+            compactCheckBox(R.string.settings_audio_feedback, audioFeedbackEnabled).apply {
                 setOnCheckedChangeListener { _, checked ->
                     audioFeedbackEnabled = checked
                 }
             }
-        ll.addView(audioFeedbackRow)
-        addLine(getString(R.string.settings_audio_feedback_hint))
+        generalSection.addView(audioFeedbackRow)
 
-        addLine(getString(R.string.settings_voice_commands), big = true, bold = true)
+        addSettingsSectionTitle(ll, getString(R.string.settings_voice_commands))
+        val voiceSection = createSettingsSectionCard(ll)
         val photoVoiceInput =
             addVoiceCommandInlineRow(
-                ll,
+                voiceSection,
                 R.string.settings_voice_photo,
                 VoiceCommandPhrases.joinAliases(voiceCommandPhrases.photoAliases),
                 R.string.settings_voice_photo_hint,
             )
         val startVoiceInput =
             addVoiceCommandInlineRow(
-                ll,
+                voiceSection,
                 R.string.settings_voice_start,
                 VoiceCommandPhrases.joinAliases(voiceCommandPhrases.startVideoAliases),
                 R.string.settings_voice_start_hint,
             )
         val stopVoiceInput =
             addVoiceCommandInlineRow(
-                ll,
+                voiceSection,
                 R.string.settings_voice_stop,
                 VoiceCommandPhrases.joinAliases(voiceCommandPhrases.stopVideoAliases),
                 R.string.settings_voice_stop_hint,
             )
 
-        addLine(getString(R.string.settings_timelapse), big = true, bold = true)
+        addSettingsSectionTitle(ll, getString(R.string.settings_timelapse))
+        val timelapseSection = createSettingsSectionCard(ll)
         val timelapseToggleRow =
             android.widget.LinearLayout(this).apply {
                 orientation = android.widget.LinearLayout.HORIZONTAL
-                layoutParams =
-                    android.widget.LinearLayout.LayoutParams(
-                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply {
-                        bottomMargin = (resources.displayMetrics.density * 8).toInt()
-                    }
             }
         val timelapseRow =
-            CheckBox(this).apply {
-                text = getString(R.string.settings_timelapse_enable)
-                isChecked = timelapseEnabled
+            compactCheckBox(R.string.settings_timelapse_enable, timelapseEnabled).apply {
                 isEnabled = !isCaptureBusy()
                 layoutParams =
                     android.widget.LinearLayout.LayoutParams(
@@ -2636,9 +2711,7 @@ class MainActivity : AppCompatActivity() {
                     )
             }
         val timelapseWithAudioRow =
-            CheckBox(this).apply {
-                text = getString(R.string.settings_timelapse_with_audio_enable)
-                isChecked = timelapseWithAudioEnabled
+            compactCheckBox(R.string.settings_timelapse_with_audio_enable, timelapseWithAudioEnabled).apply {
                 isEnabled = !isCaptureBusy()
                 setPadding(0, paddingTop, paddingRight, paddingBottom)
                 maxLines = 1
@@ -2650,8 +2723,8 @@ class MainActivity : AppCompatActivity() {
             }
         timelapseToggleRow.addView(timelapseRow)
         timelapseToggleRow.addView(timelapseWithAudioRow)
-        ll.addView(timelapseToggleRow)
-        val intervalInput = addTimelapseIntervalInlineRow(ll, timelapseIntervalSec)
+        timelapseSection.addView(timelapseToggleRow)
+        val intervalInput = addTimelapseIntervalInlineRow(timelapseSection, timelapseIntervalSec)
         fun syncTimelapseUi() {
             val timelapseOn = timelapseEnabled || timelapseWithAudioEnabled
             intervalInput.isEnabled = timelapseOn && !isCaptureBusy()
@@ -2674,10 +2747,12 @@ class MainActivity : AppCompatActivity() {
         }
         syncTimelapseUi()
 
-        addLine(getString(R.string.settings_capture_resolution), big = true, bold = true)
-        val resolutionGroup = android.widget.RadioGroup(this).apply {
-            orientation = android.widget.RadioGroup.VERTICAL
-        }
+        addSettingsSectionTitle(ll, getString(R.string.settings_capture_resolution))
+        val resolutionSection = createSettingsSectionCard(ll)
+        val resolutionGroup =
+            android.widget.RadioGroup(this).apply {
+                orientation = android.widget.RadioGroup.VERTICAL
+            }
         val resolutionOptions =
             listOf(
                 CaptureResolutionTier.HIGHEST to R.string.settings_resolution_highest,
@@ -2688,10 +2763,8 @@ class MainActivity : AppCompatActivity() {
         val currentTier = captureResolutionTier
         for ((tier, labelRes) in resolutionOptions) {
             val rb =
-                android.widget.RadioButton(this).apply {
+                compactRadioButton(labelRes, tier == currentTier).apply {
                     id = android.view.View.generateViewId()
-                    text = getString(labelRes)
-                    isChecked = tier == currentTier
                     isEnabled = !isCaptureBusy()
                     setOnCheckedChangeListener { _, checked ->
                         if (!checked) return@setOnCheckedChangeListener
@@ -2705,16 +2778,20 @@ class MainActivity : AppCompatActivity() {
                 }
             resolutionGroup.addView(rb)
         }
-        ll.addView(resolutionGroup)
+        resolutionSection.addView(resolutionGroup)
 
         if (info != null) {
+            addSettingsSectionTitle(ll, getString(R.string.settings_section_remote))
+            val remoteSection = createSettingsSectionCard(ll)
             val failed = remoteManager?.failedAuthAttempts() ?: 0
-            addLine(getString(R.string.settings_failed_attempts, failed))
-            addLine(getString(R.string.settings_server_url, info.serverUrl))
-            addLine(getString(R.string.settings_pin, info.pin))
-            addLine(getString(R.string.remote_connection_ca_url, "${info.serverUrl}ca.crt"))
-            addLine(getString(R.string.remote_connection_ca_hint))
-            addLine(getString(R.string.settings_idle_note))
+            addSettingsSecondaryLine(remoteSection, getString(R.string.settings_failed_attempts, failed))
+            addSettingsSecondaryLine(remoteSection, getString(R.string.settings_server_url, info.serverUrl))
+            addSettingsSecondaryLine(remoteSection, getString(R.string.settings_pin, info.pin))
+            addSettingsSecondaryLine(
+                remoteSection,
+                getString(R.string.remote_connection_ca_url, "${info.serverUrl}ca.crt"),
+            )
+            addSettingsSecondaryLine(remoteSection, getString(R.string.settings_idle_note))
         }
 
         val scrollView =
@@ -2724,7 +2801,7 @@ class MainActivity : AppCompatActivity() {
                 layoutParams =
                     android.view.ViewGroup.LayoutParams(
                         android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                        (resources.displayMetrics.heightPixels * 0.75).toInt(),
+                        (resources.displayMetrics.heightPixels * 0.82).toInt(),
                     )
             }
 

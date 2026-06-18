@@ -1,5 +1,5 @@
 RubyCam — Project Summary
-Last updated: 2026-05-28 (version 7.4.1, versionCode 92)
+Last updated: 2026-06-18 (version 7.4.2, versionCode 93)
 
 ================================================================================
 What you wanted
@@ -9,7 +9,7 @@ with no internet connection required, that saves photos and videos to the same
 gallery folder as the built-in camera (DCIM/RubyCam).
 
 ================================================================================
-What the app does today (v7.4.1)
+What the app does today (v7.4.2)
 ================================================================================
 
 1. Hands-free voice control (offline, Mandarin)
@@ -114,8 +114,9 @@ What the app does today (v7.4.1)
    - Compatible with auto person-record (configurable start/stop hold; 10 min safety cap)
 
 10. Custom top bar
-   - Left: Settings (scrollable dialog: remote status, auto person, start/stop hold
-     times, sensitivity, audio feedback, voice commands, timelapse, capture resolution)
+   - Left: Settings (scrollable dialog with grouped green cards: person detection,
+     general, voice commands, timelapse, capture resolution; remote details when
+     server ON)
    - Center: app title
    - Right: preview aspect (16:9 / 4:3) + camera switch + remote transfer
    - Bar is green when idle, red while recording
@@ -125,7 +126,8 @@ What the app does today (v7.4.1)
    - Tap Wi‑Fi icon → starts embedded **HTTPS** server on port **8443** (DCIM/RubyCam)
    - Private root CA + hostname leaf TLS cert for stable mDNS `rubycam-xxxx.local` (IP changes OK)
    - `GET /ca.crt` downloads root CA for one-time install on each PC (removes browser warnings)
-   - **Connection dialog** shows `https://hostname:8443/` plus IP fallback URL with port
+   - **Connection dialog** (same grouped card theme as Settings): PIN, browser URLs
+     (hostname + IP fallback), trust/security, and notes sections
    - JmDNS + NsdManager advertise `_https._tcp` on the LAN
    - Settings gear still shows full settings including remote URL/PIN when server ON
    - RubyCamMedia.kt — MediaStore + filesystem listing
@@ -154,6 +156,11 @@ What the app does today (v7.4.1)
 ================================================================================
 Version history (high level)
 ================================================================================
+v7.4.2 (2026-06-18): versionCode 93 — **Settings & Wi‑Fi dialog UX refresh:**
+  - Grouped green card sections, bold headers, muted hints; inline green edits for
+    person hold times, voice phrases, and timelapse interval (baseline-aligned with text)
+  - Timelapse toggles on one row; simplified labels; Wi‑Fi connection dialog matches theme
+
 v7.4.1 (2026-05-28): versionCode 92 — **configurable person auto-record hold times:**
   - Settings: start hold (seconds before auto-record) and stop hold (seconds after
     everyone leaves); defaults 2 s / 5 s, range 1–120 s; status line reflects start hold
