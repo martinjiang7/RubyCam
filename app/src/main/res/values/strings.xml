@@ -102,7 +102,7 @@
     <string name="settings_timelapse_enable">Timelapse</string>
     <string name="settings_timelapse_with_audio_enable">with audio</string>
     <string name="settings_timelapse_interval_before">Captures one frame every </string>
-    <string name="settings_timelapse_interval_after"> seconds and plays back at normal speed</string>
+    <string name="settings_timelapse_interval_after"> seconds between captures (timelapse: fast playback; with audio: full-length stills)</string>
     <string name="settings_timelapse_interval_invalid">Enter seconds between 1 and 3600.</string>
     <string name="status_video_timelapse_started">Timelapse recording (no audio). Say \u300c\u505c\u6b62\u5f55\u50cf\u300d or tap preview to stop.</string>
     <string name="status_video_timelapse_audio_started">Timelapse recording (with audio). Say \u300c\u505c\u6b62\u5f55\u50cf\u300d or tap preview to stop.</string>

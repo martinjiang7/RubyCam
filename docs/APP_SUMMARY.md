@@ -1,6 +1,6 @@
 # RubyCam — App Summary
 
-**RubyCam** (v7.4.3) is an offline Android camera controlled by Mandarin voice. Photos and videos save to **DCIM/RubyCam**.
+**RubyCam** (v7.4.6) is an offline Android camera controlled by Mandarin voice. Photos and videos save to **DCIM/RubyCam**.
 
 **Voice & capture:** On-device Vosk recognition (no cloud). Defaults: 「拍照」 photo, 「开始录像」 start, 「停止录像」 stop; aliases editable in Settings. Tap the preview to start/stop video. JPEG stills via Camera2; MP4 video with H.264 and muxed AAC. Optional shutter/voice audio feedback.
 
@@ -8,9 +8,9 @@
 
 **Person auto-record (optional):** Offline ML Kit pose on preview frames — configurable start/stop hold times in Settings (defaults 2 s / 5 s; auto sessions only); High/Medium/Low sensitivity; 10 min safety cap.
 
-**Timelapse (optional):** Video-only or with audio; 1–3600 s between frames; works with auto-person using the same hold times.
+**Timelapse (optional):** Video-only (fast-motion sparse frames) or **with audio** (full-length slideshow: still every N seconds, one encoded keyframe per hold, incremental video during capture, continuous audio); 1–3600 s interval.
 
-**Storage monitor:** Top-bar pill shows free space (green, or red below 5 GB); refreshes every 30 s. During recording, a centered preview warning appears if space is low — recording is not stopped.
+**Storage monitor:** Top-bar pill shows free space (green, or **pulsing orange** below 5 GB); refreshes every 30 s. During recording, a centered preview warning appears if space is low — recording is not stopped.
 
 **Settings UX:** Scrollable grouped cards with inline green edits for hold times, voice phrases, and timelapse interval; bold section headers; remote details shown only when the file server is on.
 

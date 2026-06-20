@@ -1,5 +1,5 @@
 RubyCam — Project Summary
-Last updated: 2026-06-18 (version 7.4.3, versionCode 94)
+Last updated: 2026-05-28 (version 7.4.6, versionCode 97)
 
 ================================================================================
 What you wanted
@@ -9,7 +9,7 @@ with no internet connection required, that saves photos and videos to the same
 gallery folder as the built-in camera (DCIM/RubyCam).
 
 ================================================================================
-What the app does today (v7.4.3)
+What the app does today (v7.4.6)
 ================================================================================
 
 1. Hands-free voice control (offline, Mandarin)
@@ -107,10 +107,12 @@ What the app does today (v7.4.3)
 
 9. Timelapse recording (Settings, optional)
    - Settings → video-only timelapse **or** timelapse with audio (mutually exclusive)
-   - Shared seconds-between-frames interval (1–3600, default 5)
-   - MediaRecorder `setCaptureRate` for sparse frames; normal playback FPS
-   - Video-only: no audio in saved clips (mic still active for voice 「停止录像」)
-   - With audio: AAC sidecar muxed into final MP4 like normal recording
+   - Shared seconds-between-captures interval (1–3600, default 5)
+   - **Video-only:** MediaRecorder `setCaptureRate` for sparse frames; fast playback; no audio in saved clips (mic still active for voice 「停止录像」)
+   - **With audio:** periodic JPEG still on idle preview + continuous AAC; TimelapseSlideshowRecorder
+     encodes each still **as it is captured** (stop only muxes AAC); full wall-clock length
+   - **VFR slideshow:** one H.264 keyframe per hold; PTS spacing = interval (no duplicate frames
+     within an interval — minimal file size for long sessions)
    - Compatible with auto person-record (configurable start/stop hold; 10 min safety cap)
 
 10. Custom top bar
@@ -118,14 +120,15 @@ What the app does today (v7.4.3)
      general, voice commands, timelapse, capture resolution; remote details when
      server ON)
    - Center: app title
-   - Right: **free-storage pill** (label width, green OK / red below 5 GB, updates
-     every 30 s) + preview aspect (16:9 / 4:3) + camera switch + remote transfer
+   - Right: **free-storage pill** (label width, green OK / pulsing orange below 5 GB,
+     updates every 30 s) + preview aspect (16:9 / 4:3) + camera switch + remote transfer
    - Bar is green when idle, red while recording
    - Aspect toggle and camera switch blocked while recording or video-start pending
 
 11. Storage monitor (while app is in foreground)
    - RecordingStorageMonitor.kt polls external storage free space every 30 s
-   - Top-bar pill shows formatted free space (RecordingStorageBarView.kt)
+   - Top-bar pill shows formatted free space (RecordingStorageBarView.kt); below 5 GB free
+     the pill turns **orange and pulses** (same animation pattern as the Wi‑Fi server button)
    - **During recording:** if free space &lt; 5 GB, a dismissible warning banner
      appears **centered on the preview** (recording continues)
    - Unit tests: RecordingStorageMonitorTest; UI preview via intent extra
@@ -165,6 +168,12 @@ What the app does today (v7.4.3)
 ================================================================================
 Version history (high level)
 ================================================================================
+v7.4.6 (2026-05-28): versionCode 97 — **timelapse-with-audio slideshow + storage pill UX:**
+  - With audio: JPEG every interval + AAC; TimelapseSlideshowRecorder encodes incrementally
+  - One H.264 keyframe per hold (VFR PTS); stop muxes AAC only; video-only timelapse unchanged
+  - Storage pill below 5 GB: pulsing orange (replaces solid red)
+  - TimelapseSlideshowComposer/Recorder/VideoEncoder + unit tests
+
 v7.4.3 (2026-06-18): versionCode 94 — **storage monitor + low-space warning:**
   - Top-bar free-space pill (green / red at 5 GB); 30 s refresh; warning banner
     centered on preview during recording when low; tests + preview intent
@@ -348,6 +357,12 @@ VoiceCommandPhrases.kt          — User-editable voice command aliases (prefs)
 CaptureResolutionResolver.kt    — JPEG/video size tier selection
 VoskVoiceHelper.kt              — Offline Mandarin commands + shared mic during video
 VideoPcmAacMuxer.kt             — Video + AAC mux to MediaStore or cache
+TimelapseSlideshowRecorder.kt   — Incremental timelapse-with-audio video during capture
+TimelapseSlideshowVideoEncoder.kt — VFR H.264: one keyframe per hold segment
+TimelapseSlideshowComposer.kt   — Segment duration math for slideshow export
+TimelapseSlideshowMuxer.kt      — Batch slideshow helper + AAC mux (tests/fallback)
+RecordingStorageMonitor.kt      — Free-space poll + 5 GB threshold
+RecordingStorageBarView.kt      — Top-bar storage pill (green / pulsing orange)
 RemoteTransferManager.kt        — LAN HTTPS server, embedded browser download/resume JS
 TransferFileCache.kt            — Per-file plain `.part` cache + HTTP Range on phone
 TransferHttpRange.kt            — HTTP Range parse/copy helpers
@@ -358,7 +373,7 @@ scripts/browser_resume_e2e.py   — Playwright disk-only + resume E2E
 scripts/agent_chaos_resume.sh   — Chaos test (refresh, stale IDB, PIN restart)
 docs/MANUAL_BROWSER_RESUME.md   — Manual + automated browser resume release gate
 activity_main.xml               — previewContainer + TextureView, top bar, status
-app/build.gradle.kts            — version 7.3.0; prepareVoskModel; release signing
+app/build.gradle.kts            — version 7.4.6; prepareVoskModel; release signing
 
 Permissions: CAMERA, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, INTERNET,
 ACCESS_WIFI_STATE, WRITE_EXTERNAL_STORAGE (maxSdk 28)

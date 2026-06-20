@@ -90,6 +90,15 @@ class MainActivity : AppCompatActivity() {
     private var voskVoiceHelper: VoskVoiceHelper? = null
     /** Camera2 + MediaRecorder path active. */
     private var camera2RecordingActive = false
+    /** Timelapse-with-audio: idle preview stays up; video encoded incrementally on each still. */
+    private var slideshowRecordingActive = false
+    private var slideshowVideoRecorder: TimelapseSlideshowRecorder? = null
+    private var slideshowStartElapsedMs = 0L
+    private var slideshowCaptureRunnable: Runnable? = null
+    private var slideshowStillInFlight = false
+    private var slideshowStopPending = false
+    private var slideshowStopHadError = false
+    private var slideshowStopErrText: String? = null
     /** Active during Camera2 record — drives embedded preview transform. */
     private var camera2EmbeddedVideoConfig: Camera2VideoRecorder.VideoConfig? = null
     private var camera2EmbeddedLensFacing: Int = CameraCharacteristics.LENS_FACING_BACK
@@ -124,7 +133,8 @@ class MainActivity : AppCompatActivity() {
     private var storagePollRunnable: Runnable? = null
     private var storageLowWarningShown = false
 
-    private fun isVideoRecording(): Boolean = camera2RecordingActive
+    private fun isVideoRecording(): Boolean =
+        camera2RecordingActive || slideshowRecordingActive
 
     private fun isCaptureBusy(): Boolean =
         isVideoRecording() || videoStartPending || videoCaptureInProgress
@@ -136,8 +146,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopActiveVideoRecording() {
-        if (camera2RecordingActive) {
-            recordSessionController?.camera2?.stopRecording()
+        when {
+            camera2RecordingActive ->
+                recordSessionController?.camera2?.stopRecording()
+            slideshowRecordingActive ->
+                stopSlideshowRecording(hadError = false, errText = null)
         }
     }
 
@@ -1724,6 +1737,10 @@ class MainActivity : AppCompatActivity() {
         pendingVideoTimelapse = timelapseEnabled
         pendingVideoTimelapseWithAudio = timelapseWithAudioEnabled
         val recordAudio = !timelapseEnabled
+        if (timelapseWithAudioEnabled) {
+            beginSlideshowTimelapseCapture(videoFile, audioSidecar, autoStarted)
+            return
+        }
         if (voskVoiceHelper?.startSharedMicForVideo(audioSidecar, recordAudio = recordAudio) != true) {
             pendingVideoTimelapse = false
             pendingVideoTimelapseWithAudio = false
@@ -1766,6 +1783,169 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /**
+     * Timelapse with audio: continuous mic + periodic JPEG stills; each still is encoded into
+     * the video file as it arrives ([TimelapseSlideshowRecorder]). Stop only muxes AAC.
+     */
+    private fun beginSlideshowTimelapseCapture(
+        videoFile: File,
+        audioSidecar: File,
+        autoStarted: Boolean,
+    ) {
+        recordingStartMode =
+            if (autoStarted) RecordingStartMode.PERSON_AUTO else RecordingStartMode.MANUAL
+        if (voskVoiceHelper?.startSharedMicForVideo(audioSidecar, recordAudio = true) != true) {
+            pendingVideoTimelapseWithAudio = false
+            recordingStartMode = null
+            abandonPendingVideoMediaUri()
+            clearPendingVideoFiles()
+            endVideoCaptureStartup()
+            setStatusText(getString(R.string.status_error, "Could not start microphone for video"))
+            scheduleReturnToListeningPrompt()
+            return
+        }
+        slideshowVideoRecorder = TimelapseSlideshowRecorder(videoFile)
+        slideshowStartElapsedMs = SystemClock.elapsedRealtime()
+        slideshowRecordingActive = true
+        slideshowStopPending = false
+        endVideoCaptureStartup()
+        Log.i(
+            TAG,
+            "slideshow timelapse start interval=${timelapseIntervalSec}s incremental video encode",
+        )
+        onVideoRecordingStarted(autoStarted)
+        if (autoStarted) {
+            scheduleCamera2PersonAutoMaxDurationCap()
+        }
+        captureSlideshowStill()
+    }
+
+    private fun cancelSlideshowCaptureTimer() {
+        slideshowCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
+        slideshowCaptureRunnable = null
+    }
+
+    private fun clearSlideshowSession() {
+        cancelSlideshowCaptureTimer()
+        slideshowRecordingActive = false
+        slideshowStillInFlight = false
+        slideshowStopPending = false
+        slideshowStopHadError = false
+        slideshowStopErrText = null
+        val recorder = slideshowVideoRecorder
+        slideshowVideoRecorder = null
+        if (recorder != null) {
+            photoPublishExecutor.execute { recorder.cancel() }
+        }
+    }
+
+    private fun captureSlideshowStill() {
+        if (!slideshowRecordingActive || slideshowStillInFlight) return
+        slideshowStillInFlight = true
+        idlePreview.captureStill(
+            object : Camera2PreviewController.StillCaptureCallback {
+                override fun onCaptured(jpegBytes: ByteArray) {
+                    val elapsedMs =
+                        (SystemClock.elapsedRealtime() - slideshowStartElapsedMs).coerceAtLeast(0L)
+                    photoPublishExecutor.execute {
+                        val recorder = slideshowVideoRecorder
+                        if (recorder != null && !slideshowStopHadError) {
+                            if (!recorder.onStillCaptured(jpegBytes, elapsedMs)) {
+                                Log.e(TAG, "slideshow incremental encode failed at ${elapsedMs}ms")
+                            } else {
+                                Log.d(
+                                    TAG,
+                                    "slideshow still #${recorder.capturedStillCount} " +
+                                        "(${jpegBytes.size} bytes, ${elapsedMs}ms)",
+                                )
+                            }
+                        }
+                        runOnUiThread {
+                            slideshowStillInFlight = false
+                            if (slideshowStopPending) {
+                                finishSlideshowRecordingOnExecutor()
+                            } else if (slideshowRecordingActive) {
+                                scheduleNextSlideshowCapture()
+                            }
+                        }
+                    }
+                }
+
+                override fun onError(message: String) {
+                    Log.w(TAG, "slideshow still capture failed: $message")
+                    runOnUiThread {
+                        slideshowStillInFlight = false
+                        if (slideshowStopPending) {
+                            finishSlideshowRecordingOnExecutor()
+                        } else if (slideshowRecordingActive) {
+                            scheduleNextSlideshowCapture()
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    private fun scheduleNextSlideshowCapture() {
+        if (!slideshowRecordingActive) return
+        val intervalMs = (timelapseIntervalSec * 1000f).toLong().coerceAtLeast(1_000L)
+        cancelSlideshowCaptureTimer()
+        slideshowCaptureRunnable =
+            Runnable {
+                slideshowCaptureRunnable = null
+                if (slideshowRecordingActive) {
+                    captureSlideshowStill()
+                }
+            }
+        mainHandler.postDelayed(slideshowCaptureRunnable!!, intervalMs)
+    }
+
+    private fun stopSlideshowRecording(hadError: Boolean, errText: String?) {
+        if (!slideshowRecordingActive && !slideshowStopPending) return
+        slideshowRecordingActive = false
+        cancelSlideshowCaptureTimer()
+        slideshowStopHadError = hadError
+        slideshowStopErrText = errText
+        slideshowStopPending = true
+        if (slideshowStillInFlight) {
+            return
+        }
+        finishSlideshowRecordingOnExecutor()
+    }
+
+    private fun finishSlideshowRecordingOnExecutor() {
+        slideshowStopPending = false
+        val hadError = slideshowStopHadError
+        val errText = slideshowStopErrText
+        val stopElapsedMs =
+            (SystemClock.elapsedRealtime() - slideshowStartElapsedMs).coerceAtLeast(1L)
+        photoPublishExecutor.execute {
+            val recorder = slideshowVideoRecorder
+            val ok =
+                if (hadError) {
+                    recorder?.cancel()
+                    false
+                } else if (recorder == null || recorder.capturedStillCount == 0) {
+                    recorder?.cancel()
+                    false
+                } else {
+                    recorder.finish(stopElapsedMs)
+                }
+            slideshowVideoRecorder = null
+            runOnUiThread {
+                onVideoRecordingEnded(
+                    hadError = hadError || !ok,
+                    errText =
+                        when {
+                            hadError -> errText
+                            !ok -> "No timelapse frames captured"
+                            else -> null
+                        },
+                )
+            }
+        }
+    }
+
     private fun abortVideoCaptureStart(
         videoFile: File,
         audioSidecar: File,
@@ -1781,6 +1961,7 @@ class MainActivity : AppCompatActivity() {
         recordingStartMode = null
         pendingVideoTimelapse = false
         pendingVideoTimelapseWithAudio = false
+        clearSlideshowSession()
         currentRecordPath = null
         endVideoCaptureStartup()
         restoreIdlePreviewAfterRecording()
@@ -1808,6 +1989,11 @@ class MainActivity : AppCompatActivity() {
     private fun abortPendingPersonAutoCapture() {
         if (camera2RecordingActive) {
             stopActiveVideoRecording()
+            return
+        }
+        if (slideshowRecordingActive) {
+            stopSlideshowRecording(hadError = false, errText = null)
+            personWatchdog?.resetTimers()
             return
         }
         if (!videoCaptureInProgress) return
@@ -1996,7 +2182,7 @@ class MainActivity : AppCompatActivity() {
     private fun applyTimelapseCaptureConfig(
         config: Camera2VideoRecorder.VideoConfig?,
     ): Camera2VideoRecorder.VideoConfig? {
-        if (config == null || !anyTimelapseEnabled()) return config
+        if (config == null || !timelapseEnabled) return config
         val captureFps = 1.0 / timelapseIntervalSec.toDouble()
         return config.copy(captureFps = captureFps)
     }
@@ -2035,6 +2221,7 @@ class MainActivity : AppCompatActivity() {
         val displayName = pendingVideoDisplayName
         val targetPublishUri = pendingVideoPublishUri
         val wasTimelapse = pendingVideoTimelapse
+        val wasTimelapseSlideshow = pendingVideoTimelapseWithAudio
         pendingVideoPublishUri = null
         clearPendingVideoFiles()
         restoreIdlePreviewAfterRecording()
@@ -2077,6 +2264,7 @@ class MainActivity : AppCompatActivity() {
             hadError,
             errText,
             isTimelapse = wasTimelapse,
+            isTimelapseSlideshow = wasTimelapseSlideshow,
         )
     }
 
@@ -2088,15 +2276,19 @@ class MainActivity : AppCompatActivity() {
         hadError: Boolean,
         errText: String?,
         isTimelapse: Boolean,
+        isTimelapseSlideshow: Boolean = false,
     ) {
         photoPublishExecutor.execute {
             val stopDcimT0 = SystemClock.elapsedRealtime()
             voskVoiceHelper?.stopSharedMicCaptureForVideo()
-            if (!hadError && !isTimelapse) {
+            val saveFailed =
+                hadError ||
+                    (isTimelapseSlideshow && (!vf.exists() || vf.length() == 0L))
+            if (!saveFailed && !isTimelapse) {
                 runOnUiThread { playVoiceClip(R.raw.voice_video_done) }
             }
             var published = false
-            if (!hadError &&
+            if (!saveFailed &&
                 publishUri != null &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
             ) {
@@ -2165,7 +2357,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            if (!published && !hadError) {
+            if (!published && !saveFailed) {
                 published =
                     if (isTimelapse) {
                         publishMp4FromFile(vf, displayName)
@@ -2204,8 +2396,19 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 voskVoiceHelper?.resumeListeningAfterVideo()
                 when {
-                    hadError && errText != null ->
+                    saveFailed && errText != null ->
                         setStatusText(getString(R.string.status_error, errText))
+                    saveFailed ->
+                        setStatusText(
+                            getString(
+                                R.string.status_error,
+                                if (isTimelapseSlideshow) {
+                                    "Could not build timelapse video"
+                                } else {
+                                    "Could not save video"
+                                },
+                            ),
+                        )
                     published -> setStatusTextRes(R.string.status_video_saved)
                     else ->
                         setStatusText(getString(R.string.status_error, "Could not save video"))
@@ -3047,6 +3250,8 @@ class MainActivity : AppCompatActivity() {
             // ignore
         }
         camera2RecordingActive = false
+        slideshowRecordingActive = false
+        clearSlideshowSession()
         recordingStartMode = null
         recordSessionController?.release()
         recordSessionController = null

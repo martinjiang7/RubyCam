@@ -59,8 +59,8 @@ android {
         applicationId = "com.example.rubycam"
         minSdk = 26
         targetSdk = 35
-        versionCode = 94
-        versionName = "7.4.3"
+        versionCode = 97
+        versionName = "7.4.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

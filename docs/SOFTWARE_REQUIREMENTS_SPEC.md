@@ -116,7 +116,7 @@ A portrait-locked Android camera application that operates **fully offline** for
 | FR-061 | Shared interval: 1–3600 seconds between frames (default 5). |
 | FR-062 | Use `MediaRecorder.setCaptureRate(1/interval)` with normal playback frame rate. |
 | FR-063 | Video-only: mic runs for Vosk stop commands only (no AAC in saved file). |
-| FR-064 | With audio: full AAC sidecar + mux like normal video. |
+| FR-064 | With audio: periodic JPEG stills + continuous AAC; incremental VFR video (one H.264 keyframe per hold); stop muxes AAC only. |
 | FR-065 | Auto person-record may run alongside either timelapse mode; person-auto sessions use timelapse capture when enabled. |
 
 ### 3.7 Voice control (offline)

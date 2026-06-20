@@ -1,5 +1,6 @@
 package com.example.rubycam
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -8,7 +9,7 @@ import android.util.AttributeSet
 import android.view.View
 import androidx.core.content.ContextCompat
 
-/** Label-sized storage pill for the top bar (green OK, red warning). */
+/** Label-sized storage pill for the top bar (green OK, pulsing orange below 5 GB free). */
 class RecordingStorageBarView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
@@ -33,13 +34,46 @@ class RecordingStorageBarView @JvmOverloads constructor(
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val barRect = RectF()
     private var label = ""
+    private var pulseAnimator: ValueAnimator? = null
 
     fun setStorage(level: Float, freeBytes: Long, barLevel: RecordingStorageMonitor.BarLevel) {
         label = RecordingStorageMonitor.formatFreeStorage(freeBytes)
-        fillPaint.color =
-            if (barLevel == RecordingStorageMonitor.BarLevel.LOW) COLOR_WARNING else COLOR_OK
+        if (barLevel == RecordingStorageMonitor.BarLevel.LOW) {
+            fillPaint.color = COLOR_LOW
+            startLowStoragePulse()
+        } else {
+            stopLowStoragePulse()
+            fillPaint.color = COLOR_OK
+            fillPaint.alpha = 255
+        }
         requestLayout()
         invalidate()
+    }
+
+    private fun startLowStoragePulse() {
+        if (pulseAnimator?.isRunning == true) return
+        pulseAnimator?.cancel()
+        pulseAnimator =
+            ValueAnimator.ofInt(255, 110).apply {
+                duration = PULSE_DURATION_MS
+                repeatMode = ValueAnimator.REVERSE
+                repeatCount = ValueAnimator.INFINITE
+                addUpdateListener { anim ->
+                    fillPaint.alpha = anim.animatedValue as Int
+                    invalidate()
+                }
+                start()
+            }
+    }
+
+    private fun stopLowStoragePulse() {
+        pulseAnimator?.cancel()
+        pulseAnimator = null
+    }
+
+    override fun onDetachedFromWindow() {
+        stopLowStoragePulse()
+        super.onDetachedFromWindow()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -67,6 +101,7 @@ class RecordingStorageBarView @JvmOverloads constructor(
 
     companion object {
         private const val COLOR_OK = 0xFF43A047.toInt()
-        private const val COLOR_WARNING = 0xFFE53935.toInt()
+        private const val COLOR_LOW = 0xFFFB8C00.toInt()
+        private const val PULSE_DURATION_MS = 500L
     }
 }
