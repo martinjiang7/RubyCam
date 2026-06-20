@@ -192,7 +192,7 @@ class LiveAacStreamRecorder(private val outputFile: File) : AutoCloseable {
         const val SAMPLE_RATE = 16_000
         const val CHANNELS = 1
         const val BYTES_PER_SAMPLE = 2 * CHANNELS
-        const val BIT_RATE = 96_000
+        const val BIT_RATE = 48_000
         const val FILE_EXTENSION = "vca1"
     }
 }
