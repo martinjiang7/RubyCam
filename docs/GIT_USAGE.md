@@ -93,3 +93,38 @@ Copy `RubyCam.git` to a USB drive for off-machine backup.
 - `local.properties`
 
 Never force-add secrets with `git add -f` on those paths.
+
+## Development environment (Ubuntu, this PC)
+
+After migration, build tools live under your home directory (no root required):
+
+| Component | Path |
+|-----------|------|
+| JDK 17 (Temurin) | `~/.local/opt/jdk-17` |
+| Android SDK | `~/Android/Sdk` |
+| `local.properties` | `sdk.dir=/home/ai/Android/Sdk` (not in git) |
+
+Before `./gradlew` or `adb` in a new shell:
+
+```bash
+cd /home/ai/RubyCam
+source scripts/dev-env.sh
+```
+
+Verify:
+
+```bash
+java -version
+adb devices
+./gradlew testDebugUnitTest assembleRelease
+```
+
+Release signing uses `keystore/rubycam-release.jks` + `keystore.properties` (copied with the project; gitignored).
+
+Optional: recreate the local bare backup mirror:
+
+```bash
+mkdir -p /home/ai/RubyCam-backups
+git init --bare /home/ai/RubyCam-backups/RubyCam.git
+git push /home/ai/RubyCam-backups/RubyCam.git master --tags
+```

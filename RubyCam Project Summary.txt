@@ -1,5 +1,7 @@
 RubyCam — Project Summary
-Last updated: 2026-05-28 (version 7.4.6, versionCode 97)
+Last updated: 2026-07-29 (version 7.4.6, versionCode 97)
+Dev machine: Ubuntu 24.04 — JDK 17 at ~/.local/opt/jdk-17, SDK at ~/Android/Sdk
+  (source RubyCam/scripts/dev-env.sh or open a new login shell after .bashrc setup)
 
 ================================================================================
 What you wanted

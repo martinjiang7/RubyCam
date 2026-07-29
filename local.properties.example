@@ -1,3 +1,5 @@
-## Copy to local.properties (Android Studio usually creates sdk.dir for you).
+## Copy to local.properties (not committed). On this PC after setup:
 
-# sdk.dir=/home/YOUR_USER/Android/Sdk
+sdk.dir=/home/ai/Android/Sdk
+
+## Or let Android Studio generate sdk.dir. JDK: source scripts/dev-env.sh
