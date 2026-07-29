@@ -9,7 +9,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 ADB="${ADB:-adb}"
-SERIAL="${ADB_SERIAL:-3031464a50433498}"
+SERIAL="${ADB_SERIAL:?Set ADB_SERIAL to your device serial (adb devices)}"
 ADB=("$ADB" -s "$SERIAL")
 PORT="${RC_PORT:-8443}"
 BTN_X="${RC_BTN_X:-996}"

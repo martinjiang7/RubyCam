@@ -9,7 +9,7 @@ export PYTHONUNBUFFERED=1
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-SERIAL="${ADB_SERIAL:-3031464a50433498}"
+SERIAL="${ADB_SERIAL:?Set ADB_SERIAL to your device serial (adb devices)}"
 PORT="${RC_PORT:-8443}"
 CYCLES="${RC_CHAOS_CYCLES:-5}"
 FILE="${RC_FILE:-}"

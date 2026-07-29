@@ -2120,7 +2120,11 @@ async def run_disk_only_tests(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Browser resume E2E (Playwright + adb)")
-    ap.add_argument("--serial", default="3031464a50433498")
+    ap.add_argument(
+        "--serial",
+        default=os.environ.get("ADB_SERIAL", ""),
+        help="adb device serial (required unless ADB_SERIAL is set)",
+    )
     ap.add_argument("--file", dest="file_name", default="")
     ap.add_argument("--cycles", type=int, default=3)
     ap.add_argument("--port", type=int, default=8443)
@@ -2160,6 +2164,8 @@ def main() -> int:
         help="Run TEST_SPEC_EDGE_CASES backlog browser tests (resume-before-reconnect, per-row controls)",
     )
     args = ap.parse_args()
+    if not args.serial:
+        ap.error("device serial required: pass --serial or set ADB_SERIAL")
 
     if args.firefox_headed:
         args.browser = "firefox"

@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-SERIAL="${ADB_SERIAL:-3031464a50433498}"
+SERIAL="${ADB_SERIAL:?Set ADB_SERIAL to your device serial (adb devices)}"
 PORT="${RC_PORT:-8443}"
 CYCLES="${RC_RESTART_CYCLES:-3}"
 BROWSER="${RC_BROWSER:-both}"
