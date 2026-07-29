@@ -10,6 +10,8 @@ Offline Android camera app controlled by **Mandarin voice commands**. Photos and
 **Package:** `com.example.rubycam`  
 **Min SDK:** 26 (Android 8.0)
 
+**Download:** [RubyCam-7.4.6-release.apk](https://github.com/martinjiang7/RubyCam/releases/download/v7.4.6/RubyCam-7.4.6-release.apk) ([all releases](https://github.com/martinjiang7/RubyCam/releases))
+
 ---
 
 ## Features
@@ -125,7 +127,16 @@ If `app/src/main/assets/vosk-model-small-cn-0.22/` is missing, `./gradlew` downl
 
 ## Install on device
 
+**From GitHub release** (no build required):
+
+1. Download [RubyCam-7.4.6-release.apk](https://github.com/martinjiang7/RubyCam/releases/download/v7.4.6/RubyCam-7.4.6-release.apk) on your phone, or transfer it via USB.
+2. Open the file and allow install from unknown sources if prompted.
+
+**Via adb** (after building or downloading the APK):
+
 ```bash
+adb install -r RubyCam-7.4.6-release.apk
+# or, if you built locally:
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
